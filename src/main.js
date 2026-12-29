@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { generateCave } from './dungeon.js';
+import { generateCave, MAT_DIRT, MAT_STONE, MAT_IRON } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { createTorch, createFireball, createExplosionEffect, createHitChipsEffect } from './torch.js';
@@ -39,25 +39,25 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
-scene.fog = new THREE.FogExp2(0x030305, 0.112);
+// Gentler dark distance fog so the Torch's long slow-tapering beam reaches deep down caverns
+scene.fog = new THREE.FogExp2(0x030305, 0.046);
 
 const camera = new THREE.PerspectiveCamera(
   72,
   window.innerWidth / window.innerHeight,
   0.08,
-  45
+  72
 );
 scene.add(camera);
 
-const ambient = new THREE.HemisphereLight(0x161924, 0x070709, 0.14);
+const ambient = new THREE.HemisphereLight(0x161924, 0x070709, 0.12);
 scene.add(ambient);
 
 // --- World Dynamic Entities ---
-// Fireball blast radius = +50% larger than old dynamite (1.85 * 1.5 ≈ 2.78)
 const FIREBALL_BLAST_RADIUS = 2.78;
 const FIREBALL_GRAVITY = 22.0;
 const FIREBALL_MAX_LIFE = 5.0;
@@ -67,10 +67,10 @@ const PICKAXE_REACH = 3.5;
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const activeEffects = [];
-const appliedExplosionIds = new Set();
-const explosionHistory = []; // { bid, x, y, z, r }
-const mineHistory = []; // [[gx, gy, gz], ...]
-const appliedMineKeys = new Set();
+
+// Ordered, deduplicated terrain operations so multi-hit Stone (2 HP) & Iron (4 HP) stay 100% synced
+const appliedOpIds = new Set();
+const terrainOps = []; // { op: 'b'|'m', oid, ... }
 let localEntitySeq = 0;
 
 const _tmpLightPos = new THREE.Vector3();
@@ -95,10 +95,8 @@ function clearWorldEntities() {
   }
   activeFireballs.clear();
 
-  appliedExplosionIds.clear();
-  explosionHistory.length = 0;
-  mineHistory.length = 0;
-  appliedMineKeys.clear();
+  appliedOpIds.clear();
+  terrainOps.length = 0;
 }
 
 function spawnDroppedTorch(id, pos, vel) {
@@ -163,9 +161,9 @@ function removeFireball(id) {
 }
 
 function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
-  if (appliedExplosionIds.has(blastId)) return;
-  appliedExplosionIds.add(blastId);
-  explosionHistory.push({ bid: blastId, x, y, z, r: radius });
+  if (appliedOpIds.has(blastId)) return;
+  appliedOpIds.add(blastId);
+  terrainOps.push({ op: 'b', oid: blastId, x, y, z, r: radius });
 
   removeFireball(blastId);
 
@@ -174,7 +172,6 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
     if (!silent) {
       activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
     }
-    // Wake any sleeping torches near the blast so they drop into new craters
     for (const t of droppedTorches.values()) {
       if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
         t.asleep = false;
@@ -183,38 +180,39 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
   }
 }
 
-function applyMineCone(cells, hx, hy, hz, { silent = false } = {}) {
+function chipColorForMaterial(mat) {
+  if (mat === MAT_IRON) return 0x9eb2cc;
+  if (mat === MAT_STONE) return 0x676b73;
+  return 0x6b4b32; // Dirt
+}
+
+function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
   if (!activeCave || !Array.isArray(cells) || cells.length === 0) return false;
+  if (appliedOpIds.has(opId)) return false;
 
-  const freshCells = [];
-  for (const c of cells) {
-    const key = `${c[0]},${c[1]},${c[2]}`;
-    if (!appliedMineKeys.has(key)) {
-      appliedMineKeys.add(key);
-      freshCells.push(c);
-      mineHistory.push(c);
-    }
-  }
-  if (freshCells.length === 0) return false;
+  const { affected, broken, primaryMat } = activeCave.mineVoxels(cells);
+  if (affected.length === 0) return false;
 
-  const broken = activeCave.mineVoxels(freshCells);
-  if (broken.length === 0) return false;
+  appliedOpIds.add(opId);
+  terrainOps.push({ op: 'm', oid: opId, cells });
 
-  // Wake any sleeping torch right above mined terrain
-  for (const t of droppedTorches.values()) {
-    for (const b of broken) {
-      if (Math.hypot(t.pos.x - b.x, t.pos.y - b.y, t.pos.z - b.z) < 2.2) {
-        t.asleep = false;
-        break;
+  if (broken.length > 0) {
+    for (const t of droppedTorches.values()) {
+      for (const b of broken) {
+        if (Math.hypot(t.pos.x - b.x, t.pos.y - b.y, t.pos.z - b.z) < 2.2) {
+          t.asleep = false;
+          break;
+        }
       }
     }
   }
 
   if (!silent) {
-    const cx = hx !== undefined ? hx : broken[0].x;
-    const cy = hy !== undefined ? hy : broken[0].y;
-    const cz = hz !== undefined ? hz : broken[0].z;
-    activeEffects.push(createHitChipsEffect(scene, cx, cy, cz, 8 + broken.length * 2));
+    const cx = hx !== undefined ? hx : affected[0].x;
+    const cy = hy !== undefined ? hy : affected[0].y;
+    const cz = hz !== undefined ? hz : affected[0].z;
+    const chipCount = broken.length > 0 ? 8 + broken.length * 2 : 6;
+    activeEffects.push(createHitChipsEffect(scene, cx, cy, cz, chipCount, chipColorForMaterial(primaryMat)));
   }
   return true;
 }
@@ -272,9 +270,11 @@ const localPlayer = createLocalPlayer(camera, canvas, {
     const hit = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
     if (hit && hit.cells.length > 0) {
       const { cells, hitPos } = hit;
-      if (applyMineCone(cells, hitPos.x, hitPos.y, hitPos.z)) {
+      const mid = makeEntityId('mine');
+      if (applyMineCone(mid, cells, hitPos.x, hitPos.y, hitPos.z)) {
         net?.sendEvent({
           kind: 'mine_cone',
+          mid,
           cells,
           hx: round3(hitPos.x), hy: round3(hitPos.y), hz: round3(hitPos.z),
         });
@@ -332,7 +332,7 @@ function buildCave(seedNum) {
 
 function sendWorldSnapshot() {
   if (!net || !inGame) return;
-  if (explosionHistory.length === 0 && mineHistory.length === 0 && droppedTorches.size === 0) return;
+  if (terrainOps.length === 0 && droppedTorches.size === 0) return;
 
   const torches = [];
   for (const t of droppedTorches.values()) {
@@ -347,8 +347,7 @@ function sendWorldSnapshot() {
   net.sendEvent({
     kind: 'world_sync',
     seedNum: caveSeedNum,
-    blasts: explosionHistory.slice(-40),
-    mines: mineHistory.slice(-200),
+    ops: terrainOps.slice(-160),
     torches,
   });
 }
@@ -376,17 +375,18 @@ function handleGameEvent(evt) {
     triggerExplosion(evt.fid, evt.x, evt.y, evt.z, evt.r || FIREBALL_BLAST_RADIUS);
   } else if (evt.kind === 'mine_cone') {
     remotePlayer.triggerSwing();
-    applyMineCone(evt.cells, evt.hx, evt.hy, evt.hz);
+    applyMineCone(evt.mid || evt.eid, evt.cells, evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayer.triggerSwing();
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
-    if (Array.isArray(evt.blasts)) {
-      for (const b of evt.blasts) {
-        triggerExplosion(b.bid, b.x, b.y, b.z, b.r || FIREBALL_BLAST_RADIUS, { silent: true });
+    if (Array.isArray(evt.ops)) {
+      for (const item of evt.ops) {
+        if (item.op === 'b') {
+          triggerExplosion(item.oid, item.x, item.y, item.z, item.r || FIREBALL_BLAST_RADIUS, { silent: true });
+        } else if (item.op === 'm') {
+          applyMineCone(item.oid, item.cells, undefined, undefined, undefined, { silent: true });
+        }
       }
-    }
-    if (Array.isArray(evt.mines) && evt.mines.length > 0) {
-      applyMineCone(evt.mines, undefined, undefined, undefined, { silent: true });
     }
     if (Array.isArray(evt.torches)) {
       for (const t of evt.torches) {
@@ -626,10 +626,8 @@ function animate() {
     localPlayer.update(dt, elapsed, activeCave);
     remotePlayer.update(dt, elapsed);
 
-    // Step dropped torches: ultra-high friction + sleep state (zero jitter on low slopes!)
     for (const t of droppedTorches.values()) {
       if (t.asleep) {
-        // Wake up only if terrain underneath was mined or blasted away
         if (activeCave.sampleDensity(t.pos.x, t.pos.y - 0.34, t.pos.z) <= 0) {
           t.asleep = false;
         }
@@ -652,13 +650,11 @@ function animate() {
 
       t.torch.update(elapsed);
 
-      // Keep torch PointLight safely in open air above flame
       _tmpLightPos.set(t.pos.x, t.pos.y + 0.42, t.pos.z);
       activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.34);
       t.worldLight.position.copy(_tmpLightPos);
     }
 
-    // Step heavy gravity-drop fireballs -> detonate on contact (+50% blast radius!)
     for (const f of Array.from(activeFireballs.values())) {
       f.age += dt;
       const impacted = activeCave.stepFireballProjectile(f.pos, f.vel, dt, FIREBALL_GRAVITY, 0.22);
@@ -683,21 +679,18 @@ function animate() {
             r: FIREBALL_BLAST_RADIUS,
           });
           triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
-        } else if (impacted || f.age >= FIREBALL_MAX_LIFE) {
-          // Remote client also triggers locally on impact (deduplicated by blastId if packet arrives)
+        } else {
           triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
         }
       }
     }
 
-    // Step explosion & pickaxe chip effects
     for (let i = activeEffects.length - 1; i >= 0; i--) {
       if (!activeEffects[i].update(dt)) {
         activeEffects.splice(i, 1);
       }
     }
 
-    // Subtle crosshair highlight when pickaxe cone is in range of breakable rock
     if (localPlayer.isLocked() && localPlayer.getActiveItem() === 'pickaxe' && activeCave) {
       const { origin, dir } = localPlayer.getAimRay();
       const target = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
@@ -706,14 +699,12 @@ function animate() {
       crosshair.classList.remove('can-mine');
     }
 
-    // Torch pickup prompt
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
       pickupPrompt.classList.remove('hidden');
     } else {
       pickupPrompt.classList.add('hidden');
     }
 
-    // Network sync
     const sendInterval = net?.isP2PActive() ? P2P_SEND_INTERVAL : RELAY_SEND_INTERVAL;
     netAccumulator += dt;
     if (net && netAccumulator >= sendInterval) {

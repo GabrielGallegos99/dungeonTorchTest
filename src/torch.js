@@ -55,8 +55,9 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
     });
   }
 
-  const baseIntensity = isLocal ? 14 : (isWorld ? 13.5 : 12);
-  const light = new THREE.PointLight(0xff8c38, baseIntensity, 16, 1.85);
+  // Long-reaching warm torchlight with slow, gradual taper-off (distance 46m, gentle decay 1.05)
+  const baseIntensity = isLocal ? 9.5 : (isWorld ? 9.0 : 8.5);
+  const light = new THREE.PointLight(0xff9240, baseIntensity, 46, 1.05);
   if (isLocal) {
     light.position.set(-0.18, 0.30, 0.34);
   } else if (!isWorld) {
@@ -319,17 +320,17 @@ export function createPickaxe() {
 }
 
 /**
- * Burst of low-poly stone chips when pickaxe breaks voxels in its cone.
+ * Burst of material-colored low-poly chips (brown dirt, grey stone, or metallic sparks on iron).
  */
-export function createHitChipsEffect(scene, x, y, z, count = 10) {
+export function createHitChipsEffect(scene, x, y, z, count = 10, colorHex = 0x5c4634) {
   const group = new THREE.Group();
   scene.add(group);
 
   const chipGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
   const chipMat = new THREE.MeshStandardMaterial({
-    color: 0x4b4642,
+    color: colorHex,
     flatShading: true,
-    roughness: 0.95,
+    roughness: 0.9,
   });
 
   const particles = [];
