@@ -18,11 +18,22 @@
 <body>
   <canvas id="game-canvas"></canvas>
 
+  <!-- Subtle brief red edge vignette on taking damage -->
+  <div id="damage-flash"></div>
+
   <!-- Minimal center reticle when pointer locked -->
   <div id="crosshair" class="hidden"></div>
 
   <!-- Minimal pickup prompt when near a dropped torch -->
   <div id="pickup-prompt" class="hidden">[E] Pick up Torch</div>
+
+  <!-- Compact Health Bar tucked right above hotbar -->
+  <div id="health-wrap" class="hidden">
+    <div id="health-track">
+      <div id="health-fill"></div>
+    </div>
+    <span id="health-value">100</span>
+  </div>
 
   <!-- Minimal 3-slot item hotbar -->
   <div id="hotbar" class="hidden">
@@ -75,6 +86,18 @@
         <button id="btn-resume" class="primary-btn" type="button">Resume</button>
         <button id="btn-pause-copy" class="secondary-btn" type="button">Copy Invite Link</button>
         <button id="btn-leave" class="ghost-btn" type="button">Leave Cave</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Death / Respawn Overlay -->
+  <div id="death-overlay" class="overlay overlay-death hidden">
+    <div class="panel panel-compact">
+      <h2 class="death-title">YOU DIED</h2>
+      <p id="death-cause" class="subtitle">Fallen in the dark</p>
+      <div class="button-row">
+        <button id="btn-respawn" class="primary-btn" type="button">Respawn at Start</button>
+        <button id="btn-death-leave" class="ghost-btn" type="button">Leave Cave</button>
       </div>
     </div>
   </div>

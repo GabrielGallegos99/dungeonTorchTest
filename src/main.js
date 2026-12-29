@@ -7,13 +7,22 @@ import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.j
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
+const damageFlash = document.getElementById('damage-flash');
 const crosshair = document.getElementById('crosshair');
 const pickupPrompt = document.getElementById('pickup-prompt');
+const healthWrap = document.getElementById('health-wrap');
+const healthFill = document.getElementById('health-fill');
+const healthValue = document.getElementById('health-value');
 const hotbar = document.getElementById('hotbar');
 const slotTorch = document.getElementById('slot-torch');
 const slotStaff = document.getElementById('slot-staff');
 const slotPickaxe = document.getElementById('slot-pickaxe');
 const slotTorchSub = document.getElementById('slot-torch-sub');
+
+const deathOverlay = document.getElementById('death-overlay');
+const deathCauseText = document.getElementById('death-cause');
+const btnRespawn = document.getElementById('btn-respawn');
+const btnDeathLeave = document.getElementById('btn-death-leave');
 
 const hud = document.getElementById('hud');
 const hudRoomCode = document.getElementById('hud-room-code');
@@ -59,10 +68,11 @@ scene.add(ambient);
 
 // --- World Dynamic Entities ---
 const FIREBALL_BLAST_RADIUS = 2.78;
+const FIREBALL_PLAYER_RADIUS = 4.6;
 const FIREBALL_GRAVITY = 22.0;
 const FIREBALL_MAX_LIFE = 5.0;
 const TORCH_PICKUP_RANGE = 2.6;
-const PICKAXE_REACH = 3.6;
+const PICKAXE_REACH = 2.7; // Reduced by 25% from 3.6m
 
 const PARTNER_CLOAK_PALETTE = [0x4f5b6e, 0x475e4b, 0x6b454b, 0x6e5c42];
 
@@ -208,6 +218,74 @@ function removeFireball(id) {
   activeFireballs.delete(id);
 }
 
+let damageFlashTimer = null;
+
+function updateHealthUI(hp, maxHp, delta) {
+  const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
+  healthFill.style.width = `${pct}%`;
+  healthValue.textContent = String(hp);
+
+  // Continuous dynamic color ramp: green (100%) -> orange (50%) -> red (0%)
+  const hue = pct >= 50
+    ? 32 + ((pct - 50) / 50) * 106
+    : 4 + (pct / 50) * 28;
+  healthFill.style.backgroundColor = `hsl(${Math.round(hue)}, 74%, 52%)`;
+
+  if (delta < 0) {
+    damageFlash.classList.add('active');
+    clearTimeout(damageFlashTimer);
+    damageFlashTimer = setTimeout(() => {
+      damageFlash.classList.remove('active');
+    }, 180);
+  }
+}
+
+/**
+ * Applies additive explosive pushback (~half-jump upward when right above blast)
+ * and small fireball damage (including friendly fire) to the local player.
+ */
+function applyExplosionToLocalPlayer(bx, by, bz) {
+  if (!inGame || localPlayer.isDead()) return;
+
+  const px = localPlayer.position.x;
+  const py = localPlayer.position.y + 0.82;
+  const pz = localPlayer.position.z;
+
+  const dx = px - bx;
+  const dy = py - by;
+  const dz = pz - bz;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist >= FIREBALL_PLAYER_RADIUS) return;
+
+  const falloff = Math.max(0, 1 - dist / FIREBALL_PLAYER_RADIUS);
+  const invD = dist > 0.05 ? 1 / dist : 0;
+  let nx = dist > 0.05 ? dx * invD : 0;
+  let ny = dist > 0.05 ? dy * invD : 1;
+  let nz = dist > 0.05 ? dz * invD : 0;
+
+  // Slightly bias upward when blast is near foot level so ground rocket-jumps lift cleanly
+  if (ny > -0.25 && ny < 0.45) {
+    ny = 0.45;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+  }
+
+  // Right above blast (ny ≈ 1, falloff ≈ 0.8..1.0): vertical impulse ≈ 4.42 m/s -> ~half a jump!
+  // Horizontally: adds crisp rocket-jump speed onto existing movement!
+  const horizStrength = 6.2 * falloff;
+  const vertStrength = ny >= 0
+    ? 4.48 * (0.35 + 0.65 * falloff)
+    : 3.4 * falloff;
+
+  localPlayer.applyImpulse(nx * horizStrength, ny * vertStrength, nz * horizStrength);
+
+  // Small fireball damage (6 to 22 HP depending on proximity; applies to self & friendly fireballs)
+  const dmg = Math.round(5 + falloff * 17);
+  localPlayer.applyDamage(dmg, 'Fireball blast');
+}
+
 function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
   if (appliedOpIds.has(blastId)) return;
   appliedOpIds.add(blastId);
@@ -219,6 +297,7 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
     const destroyed = activeCave.carveSphere(x, y, z, radius);
     if (!silent) {
       activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
+      applyExplosionToLocalPlayer(x, y, z);
     }
     for (const t of droppedTorches.values()) {
       if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
@@ -293,6 +372,11 @@ function updateHotbarUI({ hasTorch, selectedSlot }) {
 // --- Local Player ---
 const localPlayer = createLocalPlayer(camera, canvas, {
   onInventoryChange: updateHotbarUI,
+  onHealthChange: updateHealthUI,
+  onDeath(cause) {
+    deathCauseText.textContent = cause ? `Killed by ${cause.toLowerCase()}` : 'Fallen in the cave';
+    updateOverlays();
+  },
   onThrowTorch(origin, vel) {
     const id = makeEntityId('torch');
     spawnDroppedTorch(id, origin, vel);
@@ -353,6 +437,7 @@ let activeRoomCode = null;
 let caveSeedNum = 1;
 let activeCave = null;
 let net = null;
+let originalSpawn = null;
 
 function buildCave(seedNum) {
   caveSeedNum = seedNum;
@@ -366,13 +451,21 @@ function buildCave(seedNum) {
   activeCave = generateCave(fullSeed);
   scene.add(activeCave.mesh);
 
-  // Pick a distinct spawn slot (0 for host, 1..3 for joiners based on session ID hash)
   const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
   const sp = activeCave.spawnPoints[slotIndex] || activeCave.spawnPoints[0];
+  originalSpawn = { pos: sp.pos.clone(), yaw: sp.yaw };
   localPlayer.spawnAt(sp.pos, sp.yaw);
   localPlayer.resetInventory();
 
   hudSeedText.textContent = `Cave #${caveSeedNum}`;
+  updateOverlays();
+}
+
+function respawnPlayer() {
+  if (!inGame || !activeCave || !originalSpawn) return;
+  localPlayer.spawnAt(originalSpawn.pos, originalSpawn.yaw);
+  updateOverlays();
+  localPlayer.requestLock();
 }
 
 function sendWorldSnapshot() {
@@ -456,8 +549,10 @@ function updateOverlays() {
   if (!inGame) {
     lobbyOverlay.classList.remove('hidden');
     pauseOverlay.classList.add('hidden');
+    deathOverlay.classList.add('hidden');
     hud.classList.add('hidden');
     hotbar.classList.add('hidden');
+    healthWrap.classList.add('hidden');
     crosshair.classList.add('hidden');
     pickupPrompt.classList.add('hidden');
     return;
@@ -466,7 +561,17 @@ function updateOverlays() {
   lobbyOverlay.classList.add('hidden');
   hud.classList.remove('hidden');
   hotbar.classList.remove('hidden');
+  healthWrap.classList.remove('hidden');
 
+  if (localPlayer.isDead()) {
+    deathOverlay.classList.remove('hidden');
+    pauseOverlay.classList.add('hidden');
+    crosshair.classList.add('hidden');
+    pickupPrompt.classList.add('hidden');
+    return;
+  }
+
+  deathOverlay.classList.add('hidden');
   if (localPlayer.isLocked()) {
     pauseOverlay.classList.add('hidden');
     crosshair.classList.remove('hidden');
@@ -635,6 +740,14 @@ btnResume.addEventListener('click', () => {
 });
 
 btnLeave.addEventListener('click', () => {
+  leaveRoom();
+});
+
+btnRespawn.addEventListener('click', () => {
+  respawnPlayer();
+});
+
+btnDeathLeave.addEventListener('click', () => {
   leaveRoom();
 });
 

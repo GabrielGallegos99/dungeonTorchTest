@@ -242,7 +242,13 @@ export function generateCave(seedString) {
     }
   }
 
-  function pruneTinyFloaters(x0, x1, y0, y1, z0, z1, dirtySet = null) {
+  /**
+   * Removes isolated floating specks.
+   * During initial generation, trims 0-1 neighbor nubs; during live digging/blasting,
+   * ONLY removes completely disconnected 0-neighbor specks so terrain shaves predictably
+   * without surrounding rock collapsing dramatically.
+   */
+  function pruneTinyFloaters(x0, x1, y0, y1, z0, z1, dirtySet = null, strictDisconnectedOnly = false) {
     const minX = Math.max(2, x0);
     const maxX = Math.min(SIZE_X - 3, x1);
     const minY = Math.max(2, y0);
@@ -250,7 +256,8 @@ export function generateCave(seedString) {
     const minZ = Math.max(2, z0);
     const maxZ = Math.min(SIZE_Z - 3, z1);
 
-    for (let pass = 0; pass < 2; pass++) {
+    const passes = strictDisconnectedOnly ? 1 : 2;
+    for (let pass = 0; pass < passes; pass++) {
       const toRemove = [];
       for (let y = minY; y <= maxY; y++) {
         const yOff = y * SY_STRIDE;
@@ -268,7 +275,7 @@ export function generateCave(seedString) {
             if (density[i + SY_STRIDE] > 0) solidNeighbors++;
             if (density[i - SY_STRIDE] > 0) solidNeighbors++;
 
-            const threshold = materialType[i] === MAT_IRON ? 0 : 1;
+            const threshold = (strictDisconnectedOnly || materialType[i] === MAT_IRON) ? 0 : 1;
             if (solidNeighbors <= threshold) {
               toRemove.push([x, z, i]);
             }
@@ -277,7 +284,7 @@ export function generateCave(seedString) {
       }
       if (toRemove.length === 0) break;
       for (const [x, z, i] of toRemove) {
-        density[i] = -0.65;
+        density[i] = -0.35;
         hp[i] = 0;
         if (dirtySet) markChunksAround(dirtySet, x, z);
       }
@@ -936,8 +943,7 @@ export function generateCave(seedString) {
   const _raycaster = new THREE.Raycaster();
   const _nearbyMeshes = [];
 
-  function raycastMineCone(origin, dir, maxDist = 3.6) {
-    // Gather only chunks within reach so raycasting against exact visual triangles takes <0.1ms
+  function raycastMineCone(origin, dir, maxDist = 2.7) {
     const minCX = Math.max(0, Math.floor((worldToGridX(origin.x - maxDist - 1.5)) / CHUNK_SIZE));
     const maxCX = Math.min(chunksX - 1, Math.floor((worldToGridX(origin.x + maxDist + 1.5)) / CHUNK_SIZE));
     const minCZ = Math.max(0, Math.floor((worldToGridZ(origin.z - maxDist - 1.5)) / CHUNK_SIZE));
@@ -965,11 +971,11 @@ export function generateCave(seedString) {
 
     const hit = hits[0];
     const p = hit.point;
-    // Push slightly inward along the ray + opposite of the hit triangle's normal to land squarely in solid voxels
     const fn = hit.face ? hit.face.normal : null;
-    const inX = fn ? (dir.x * 0.22 - fn.x * 0.28) : dir.x * 0.35;
-    const inY = fn ? (dir.y * 0.22 - fn.y * 0.28) : dir.y * 0.35;
-    const inZ = fn ? (dir.z * 0.22 - fn.z * 0.28) : dir.z * 0.35;
+    // Stay very close to the struck surface so mining shaves thin surface layers instead of deep holes
+    const inX = fn ? (dir.x * 0.14 - fn.x * 0.22) : dir.x * 0.28;
+    const inY = fn ? (dir.y * 0.14 - fn.y * 0.22) : dir.y * 0.28;
+    const inZ = fn ? (dir.z * 0.14 - fn.z * 0.22) : dir.z * 0.28;
 
     const coneCenterX = p.x + inX;
     const coneCenterY = p.y + inY;
@@ -979,8 +985,8 @@ export function generateCave(seedString) {
     const gy0 = Math.round(worldToGridY(coneCenterY));
     const gz0 = Math.round(worldToGridZ(coneCenterZ));
 
-    // At 2x finer LoD (0.64m x 0.56m), a compact 0.92m cone cleanly scoops ~4-8 fine voxels per swing!
-    const coneRadius = 0.92;
+    // Compact surface-shaving cone (~3-4 surface voxels per swing)
+    const coneRadius = 0.72;
     const candidates = [];
 
     for (let dy = -2; dy <= 2; dy++) {
@@ -1005,10 +1011,9 @@ export function generateCave(seedString) {
       }
     }
 
-    // Fallback: if visual vertex jitter placed the struck face slightly past coneRadius, grab closest solid node
     if (candidates.length === 0) {
       let best = null;
-      let bestD = 1.4;
+      let bestD = 1.3;
       for (let dy = -2; dy <= 2; dy++) {
         for (let dz = -2; dz <= 2; dz++) {
           for (let dx = -2; dx <= 2; dx++) {
@@ -1030,7 +1035,7 @@ export function generateCave(seedString) {
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
 
-    const cells = candidates.slice(0, 8).map((c) => [c.gx, c.gy, c.gz]);
+    const cells = candidates.slice(0, 4).map((c) => [c.gx, c.gy, c.gz]);
     return {
       cells,
       hitPos: p.clone(),
@@ -1061,7 +1066,9 @@ export function generateCave(seedString) {
         hp[i] -= 1;
       } else {
         hp[i] = 0;
-        density[i] = -0.82;
+        // Gently push density just into air (-0.36) so Surface Nets shaves the face cleanly
+        // without dramatically pulling or warping untouched neighboring faces
+        density[i] = -0.36;
         broken.push({
           x: gridToWorldX(gx),
           y: gridToWorldY(gy),
@@ -1090,9 +1097,9 @@ export function generateCave(seedString) {
       return { affected, broken, primaryMat };
     }
 
+    // Only prune completely disconnected 0-neighbor specks (no dramatic local re-smoothing!)
     if (broken.length > 0) {
-      pruneTinyFloaters(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty);
-      smoothLocalRegion(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
+      pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, true);
     }
     rebuildDirtyChunks(dirty);
     return { affected, broken, primaryMat };
@@ -1130,16 +1137,11 @@ export function generateCave(seedString) {
               markChunksAround(dirty, x, z);
             } else {
               hp[i] = 0;
-              const blastVal = Math.max(-1.0, Math.min(-0.25, (dist - radius) * 1.3 - 0.25));
+              // Clean simple carve strictly inside radius without mutating outer untouched walls
+              const blastVal = Math.max(-0.85, Math.min(-0.30, (dist - radius) * 0.9 - 0.30));
               if (blastVal < density[i]) density[i] = blastVal;
               markChunksAround(dirty, x, z);
               destroyedPositions.push({ x: cx, y: cy, z: cz, mat });
-            }
-          } else if (dist < radius + 0.55 && density[i] <= 0) {
-            const blastVal = Math.max(-1.0, Math.min(1.0, (dist - radius) * 1.3));
-            if (blastVal < density[i]) {
-              density[i] = blastVal;
-              markChunksAround(dirty, x, z);
             }
           }
 
@@ -1157,8 +1159,7 @@ export function generateCave(seedString) {
     }
 
     if (destroyedPositions.length > 0) {
-      pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
-      smoothLocalRegion(minX, maxX, minY, maxY, minZ, maxZ, dirty);
+      pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, true);
     }
     rebuildDirtyChunks(dirty);
     return destroyedPositions;

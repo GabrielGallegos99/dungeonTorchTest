@@ -4,15 +4,22 @@ import { WALKABLE_NORMAL_Y } from './dungeon.js';
 
 const EYE_HEIGHT = 1.50;
 
-// Brisk, floaty movement (no sprint, lower friction, lighter gravity & floatier jump)
-const MOVE_SPEED = 5.6;
-const GROUND_ACCEL = 23.0;
-const GROUND_FRICTION = 5.2;
-const AIR_ACCEL = 14.5;
-const AIR_DRAG = 0.45;
+// Calm floaty movement (-25% speed vs 5.6, -15% mid-air horizontal accel vs 14.5)
+const MOVE_SPEED = 4.2;
+const GROUND_ACCEL = 18.0;
+const GROUND_FRICTION = 5.0;
+const AIR_ACCEL = 12.3;
+const AIR_DRAG = 0.42;
+const MAX_BOOST_HORIZ_SPEED = 14.0; // Allows additive fireball rocket-jump horizontal boosts!
+const MAX_BOOST_VERT_SPEED = 10.8;  // Allows additive jump + fireball vertical boosts safely!
+
 const GRAVITY = 13.6;
-const JUMP_VELOCITY = 6.25; // ~1.43m floaty single-jump arc
+const JUMP_VELOCITY = 6.25; // Full jump height ≈ 1.44m; half-jump velocity ≈ 4.42 m/s
 const COYOTE_TIME = 0.11;
+
+// Health & fall damage
+export const MAX_HEALTH = 100;
+const FALL_SAFE_SPEED = 8.8; // Normal jump lands at ~6.25 m/s; only significant drops hurt
 
 const MOUSE_SENSITIVITY = 0.0022;
 const MAX_PITCH = Math.PI * 0.46;
@@ -20,8 +27,8 @@ const MAX_PITCH = Math.PI * 0.46;
 const SLOTS = ['torch', 'staff', 'pickaxe'];
 
 /**
- * First-person player controller with floaty inertia, single jump, 65-degree non-slip
- * slope collision, hold-to-mine Pickaxe, Fire Staff, and throwable Torch.
+ * First-person player controller with floaty movement, sub-stepped anti-clip collision,
+ * additive fireball knockback support, health/fall damage, death state, and 3 items.
  */
 export function createLocalPlayer(camera, domElement, callbacks = {}) {
   const position = new THREE.Vector3(0, 4, 0);
@@ -38,6 +45,10 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   let jumpLockTimer = 0;
   let jumpQueued = false;
   let primaryHeld = false;
+
+  // Health & death state
+  let health = MAX_HEALTH;
+  let dead = false;
 
   // Inventory state
   let hasTorch = true;
@@ -74,6 +85,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   const aimDir = new THREE.Vector3();
 
   function getActiveItem() {
+    if (dead) return 'none';
     if (selectedSlot === 'staff') return 'staff';
     if (selectedSlot === 'pickaxe') return 'pickaxe';
     return hasTorch ? 'torch' : 'none';
@@ -90,7 +102,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function selectSlot(slot) {
-    if (slot === selectedSlot) return;
+    if (dead || slot === selectedSlot) return;
     selectedSlot = slot;
     equipAnim = 1;
     swingAnim = 0;
@@ -99,6 +111,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function cycleSlot(dir = 1) {
+    if (dead) return;
     const i = SLOTS.indexOf(selectedSlot);
     selectSlot(SLOTS[(i + dir + SLOTS.length) % SLOTS.length]);
   }
@@ -121,8 +134,57 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     syncHeldVisuals();
   }
 
+  function setHealth(val, cause = '') {
+    const clamped = Math.max(0, Math.min(MAX_HEALTH, Math.round(val)));
+    const delta = clamped - health;
+    health = clamped;
+    callbacks.onHealthChange?.(health, MAX_HEALTH, delta, cause);
+
+    if (health <= 0 && !dead) {
+      dead = true;
+      primaryHeld = false;
+      jumpQueued = false;
+      keys.clear();
+      velocity.set(0, 0, 0);
+      syncHeldVisuals();
+      if (document.pointerLockElement === domElement) {
+        document.exitPointerLock();
+      }
+      callbacks.onDeath?.(cause);
+    }
+  }
+
+  function applyDamage(amount, cause = '') {
+    if (dead || amount <= 0) return;
+    setHealth(health - amount, cause);
+  }
+
+  /**
+   * Adds explosive pushback directly onto current player velocity (additive rocket-jump!).
+   * Sub-stepped collision during update() ensures pushback never clips the player into terrain.
+   */
+  function applyImpulse(ix, iy, iz) {
+    if (dead) return;
+    velocity.x += ix;
+    velocity.y += iy;
+    velocity.z += iz;
+
+    const hSpeed = Math.hypot(velocity.x, velocity.z);
+    if (hSpeed > MAX_BOOST_HORIZ_SPEED) {
+      const s = MAX_BOOST_HORIZ_SPEED / hSpeed;
+      velocity.x *= s;
+      velocity.z *= s;
+    }
+    velocity.y = Math.max(-16, Math.min(MAX_BOOST_VERT_SPEED, velocity.y));
+
+    if (iy > 0.5) {
+      grounded = false;
+      coyoteTimer = 0;
+    }
+  }
+
   function tryPrimaryAction() {
-    if (!locked || actionCooldown > 0) return;
+    if (!locked || dead || actionCooldown > 0) return;
     const active = getActiveItem();
     if (active === 'none') return;
 
@@ -150,7 +212,6 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       syncHeldVisuals();
       callbacks.onThrowTorch?.(spawnOrigin, throwVel);
     } else if (active === 'staff') {
-      // Heavy fireball with clear gravity drop arc
       const castVel = aimDir
         .clone()
         .multiplyScalar(13.6)
@@ -165,7 +226,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     keys.add(e.code);
 
-    if (!locked) return;
+    if (!locked || dead) return;
 
     if (e.code === 'Space' && !e.repeat) {
       e.preventDefault();
@@ -188,14 +249,14 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function onMouseMove(e) {
-    if (!locked) return;
+    if (!locked || dead) return;
     yaw -= e.movementX * MOUSE_SENSITIVITY;
     pitch -= e.movementY * MOUSE_SENSITIVITY;
     pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch));
   }
 
   function onMouseDown(e) {
-    if (!locked) return;
+    if (!locked || dead) return;
     if (e.button === 0) {
       primaryHeld = true;
       tryPrimaryAction();
@@ -211,7 +272,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function onWheel(e) {
-    if (!locked) return;
+    if (!locked || dead) return;
     if (Math.abs(e.deltaY) > 4) {
       cycleSlot(e.deltaY > 0 ? 1 : -1);
     }
@@ -240,6 +301,10 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   document.addEventListener('pointerlockchange', onPointerLockChange);
 
   function spawnAt(vec3, initialYaw = 0) {
+    dead = false;
+    health = MAX_HEALTH;
+    callbacks.onHealthChange?.(health, MAX_HEALTH, 0, '');
+
     position.set(vec3.x, vec3.y, vec3.z);
     velocity.set(0, 0, 0);
     yaw = initialYaw;
@@ -253,13 +318,13 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     jumpLockTimer = 0;
     jumpQueued = false;
     primaryHeld = false;
+    syncHeldVisuals();
     syncCamera(0);
   }
 
   function syncCamera(bobOffset, cave = null) {
     camera.position.set(position.x, smoothEyeY + bobOffset - landingDip, position.z);
     if (cave) {
-      // Belt-and-suspenders guard: keep camera lens strictly in open air away from any acute voxel face
       cave.pushPointOutOfTerrain(camera.position, 0.24);
     }
     camera.rotation.order = 'YXZ';
@@ -269,13 +334,23 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function update(dt, elapsed, cave) {
+    if (dead) {
+      // Slightly lower collapsed camera angle while dead screen is visible
+      camera.position.set(position.x, position.y + 0.55, position.z);
+      if (cave) cave.pushPointOutOfTerrain(camera.position, 0.24);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = yaw;
+      camera.rotation.x = 0.25;
+      camera.rotation.z = 0.28;
+      return;
+    }
+
     if (actionCooldown > 0) actionCooldown = Math.max(0, actionCooldown - dt);
     if (equipAnim > 0) equipAnim = Math.max(0, equipAnim - dt * 4.8);
     if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.8);
     if (castAnim > 0) castAnim = Math.max(0, castAnim - dt * 3.5);
     if (jumpLockTimer > 0) jumpLockTimer = Math.max(0, jumpLockTimer - dt);
 
-    // Hold-to-mine while holding Left Click with Pickaxe
     if (primaryHeld && locked && getActiveItem() === 'pickaxe' && actionCooldown <= 0) {
       tryPrimaryAction();
     }
@@ -283,7 +358,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     const wasGrounded = grounded;
     const prevVelY = velocity.y;
 
-    // 1. Floaty brisk horizontal movement (no sprint, lower friction, high air control)
+    // 1. Calm floaty horizontal movement (-25% speed, -15% mid-air accel, preserves blast boosts!)
     let inputZ = 0;
     let inputX = 0;
     if (locked) {
@@ -308,33 +383,38 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       velocity.z *= damping;
 
       if (wishDir.lengthSq() > 0) {
-        velocity.x += wishDir.x * GROUND_ACCEL * dt;
-        velocity.z += wishDir.z * GROUND_ACCEL * dt;
+        const curAlongWish = velocity.x * wishDir.x + velocity.z * wishDir.z;
+        const addLimit = Math.max(0, MOVE_SPEED - curAlongWish);
+        const addMag = Math.min(addLimit, GROUND_ACCEL * dt);
+        velocity.x += wishDir.x * addMag;
+        velocity.z += wishDir.z * addMag;
       }
     } else {
       const airDamp = Math.exp(-AIR_DRAG * dt);
       velocity.x *= airDamp;
       velocity.z *= airDamp;
 
+      // Air steering adds velocity up to MOVE_SPEED along wishDir WITHOUT erasing higher blast speed!
       if (wishDir.lengthSq() > 0) {
-        velocity.x += wishDir.x * AIR_ACCEL * dt;
-        velocity.z += wishDir.z * AIR_ACCEL * dt;
+        const curAlongWish = velocity.x * wishDir.x + velocity.z * wishDir.z;
+        const addLimit = Math.max(0, MOVE_SPEED - curAlongWish);
+        const addMag = Math.min(addLimit, AIR_ACCEL * dt);
+        velocity.x += wishDir.x * addMag;
+        velocity.z += wishDir.z * addMag;
       }
     }
 
     const horizSpeed = Math.hypot(velocity.x, velocity.z);
-    if (horizSpeed > MOVE_SPEED) {
-      const scale = MOVE_SPEED / horizSpeed;
+    if (horizSpeed > MAX_BOOST_HORIZ_SPEED) {
+      const scale = MAX_BOOST_HORIZ_SPEED / horizSpeed;
       velocity.x *= scale;
       velocity.z *= scale;
-    } else if (horizSpeed < 0.02 && wishDir.lengthSq() === 0) {
+    } else if (grounded && horizSpeed < 0.02 && wishDir.lengthSq() === 0) {
       velocity.x = 0;
       velocity.z = 0;
     }
 
-    // 2. Single jump: allowed whenever any non-steep (<= 65 deg) terrain is close underneath
-    //    (prevents voxel bumps lifting feet from blocking jumps, while disallowing >65 deg walls
-    //    and preventing mid-air double jumps via jumpLockTimer)
+    // 2. Single jump (works whenever any <= 65 deg terrain is close underneath)
     if (grounded && groundNormalY >= WALKABLE_NORMAL_Y) {
       coyoteTimer = COYOTE_TIME;
     } else {
@@ -347,15 +427,15 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
         jumpLockTimer <= 0 &&
         (coyoteTimer > 0 || (cave && cave.canJumpOffTerrain(position)));
       if (canJump) {
-        velocity.y = JUMP_VELOCITY;
+        velocity.y = Math.max(JUMP_VELOCITY, velocity.y + JUMP_VELOCITY);
+        velocity.y = Math.min(MAX_BOOST_VERT_SPEED, velocity.y);
         grounded = false;
         coyoteTimer = 0;
-        jumpLockTimer = 0.22; // Prevents double-jumping during initial ascent past 0.44m probe
+        jumpLockTimer = 0.22;
       }
     }
 
-    // 3. Stationary rest lock: when standing completely still on a walkable edge/slope (<= 65 deg),
-    // verify support without running micro-push collision iterations (eliminates 100% of standing jitter!)
+    // 3. Stationary rest lock OR sub-stepped collision integration (prevents blast pushback clipping!)
     const stationary =
       grounded &&
       groundNormalY >= WALKABLE_NORMAL_Y &&
@@ -372,16 +452,34 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
         velocity.y = 0;
       }
 
-      position.addScaledVector(velocity, dt);
+      // Sub-step movement whenever moving fast (e.g. fireball pushback) so player NEVER enters terrain
+      const moveDist = velocity.length() * dt;
+      const subSteps = Math.max(1, Math.min(8, Math.ceil(moveDist / 0.14)));
+      const subDt = dt / subSteps;
+      let stepWasGrounded = wasGrounded;
 
-      if (cave) {
-        const res = cave.resolvePlayerCapsule(position, velocity, wasGrounded);
-        grounded = res.grounded;
-        groundNormalY = res.groundNormalY;
+      for (let s = 0; s < subSteps; s++) {
+        position.addScaledVector(velocity, subDt);
+        if (cave) {
+          const res = cave.resolvePlayerCapsule(position, velocity, stepWasGrounded);
+          grounded = res.grounded;
+          groundNormalY = res.groundNormalY;
+          stepWasGrounded = grounded;
+        }
       }
     }
 
-    // Smooth micro-steps in eye height when grounded so crossing curved edges feels silk-smooth
+    // Small fall damage & landing dip on hard impact
+    if (!wasGrounded && grounded && prevVelY < -2.6) {
+      const impactSpeed = -prevVelY;
+      landingDip = Math.min(0.11, impactSpeed * 0.012);
+      if (impactSpeed > FALL_SAFE_SPEED) {
+        const fallDmg = Math.max(3, Math.min(45, Math.round((impactSpeed - FALL_SAFE_SPEED) * 3.8)));
+        applyDamage(fallDmg, 'Fall damage');
+      }
+    }
+    landingDip *= Math.exp(-12 * dt);
+
     const targetEyeY = position.y + EYE_HEIGHT;
     if (grounded && Math.abs(targetEyeY - smoothEyeY) < 0.35) {
       smoothEyeY += (targetEyeY - smoothEyeY) * (1 - Math.exp(-26 * dt));
@@ -389,18 +487,13 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       smoothEyeY = targetEyeY;
     }
 
-    if (!wasGrounded && grounded && prevVelY < -2.6) {
-      landingDip = Math.min(0.10, Math.abs(prevVelY) * 0.012);
-    }
-    landingDip *= Math.exp(-12 * dt);
-
     // 4. Head & viewmodel bobbing
     const actualHorizSpeed = Math.hypot(velocity.x, velocity.z);
     if (grounded && actualHorizSpeed > 0.35) {
-      bobTimer += dt * (7.2 + actualHorizSpeed * 0.5);
+      bobTimer += dt * (6.8 + actualHorizSpeed * 0.65);
     }
     const bobScale = grounded ? Math.min(1, actualHorizSpeed / MOVE_SPEED) : 0;
-    const headBob = Math.sin(bobTimer) * 0.038 * bobScale;
+    const headBob = Math.sin(bobTimer) * 0.036 * bobScale;
     syncCamera(headBob, cave);
 
     const swayX = Math.cos(bobTimer * 0.5) * 0.02 * bobScale;
@@ -410,20 +503,14 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
 
     torch.group.position.set(0.36 + swayX, -0.34 + swayY, -0.54);
 
-    // Fire Staff recoil pulse on cast
     const castKick = Math.sin(castAnim * Math.PI);
     staff.group.position.set(
       0.38 + swayX,
       -0.38 + swayY + castKick * 0.05,
       -0.56 + castKick * 0.10
     );
-    staff.group.rotation.set(
-      0.16 + castKick * 0.28,
-      -0.10,
-      -0.05
-    );
+    staff.group.rotation.set(0.16 + castKick * 0.28, -0.10, -0.05);
 
-    // Pickaxe swing arc animation
     const swingCurve = Math.sin(swingAnim * Math.PI);
     pickaxe.group.position.set(
       0.38 + swayX - swingCurve * 0.10,
@@ -441,6 +528,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function requestLock() {
+    if (dead) return;
     if (document.pointerLockElement !== domElement && domElement.requestPointerLock) {
       try {
         const res = domElement.requestPointerLock();
@@ -470,6 +558,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       pitch: Math.round(pitch * 1000) / 1000,
       spd: Math.round(Math.hypot(velocity.x, velocity.z) * 10) / 10,
       it: itemCode,
+      dead: dead ? 1 : 0,
     };
   }
 
@@ -485,6 +574,10 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     getAimRay,
     getActiveItem,
     getNetworkState,
+    applyDamage,
+    applyImpulse,
+    getHealth: () => health,
+    isDead: () => dead,
     hasTorch: () => hasTorch,
     giveTorch,
     resetInventory,

@@ -93,6 +93,7 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
   let targetPitch = 0;
   let targetSpeed = 0;
   let heldItem = 't';
+  let isDead = false;
   let walkCycle = 0;
   let swingAnim = 0;
   let hasInitialState = false;
@@ -114,7 +115,8 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
     targetYaw = state.yaw;
     targetPitch = state.pitch;
     targetSpeed = state.spd || 0;
-    setHeldItem(state.it || 't');
+    isDead = Boolean(state.dead);
+    setHeldItem(isDead ? 'n' : (state.it || 't'));
 
     if (!hasInitialState) {
       root.position.copy(targetPos);
@@ -139,6 +141,9 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
     const smooth = 1 - Math.exp(-15 * dt);
     root.position.lerp(targetPos, smooth);
     root.rotation.y = lerpAngle(root.rotation.y, targetYaw, smooth);
+    // Tilt fallen co-op partners onto the floor until they respawn
+    const targetDeadTilt = isDead ? Math.PI * 0.48 : 0;
+    root.rotation.z += (targetDeadTilt - root.rotation.z) * smooth;
     headPivot.rotation.x += (targetPitch * 0.7 - headPivot.rotation.x) * smooth;
 
     if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.8);
