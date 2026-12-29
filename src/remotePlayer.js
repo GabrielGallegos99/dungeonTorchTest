@@ -16,15 +16,15 @@ export function createRemotePlayer() {
   root.visible = false;
 
   const cloakMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4452,
+    color: 0x4f5b6e,
     flatShading: true,
-    roughness: 0.92,
+    roughness: 0.9,
   });
 
   const headMat = new THREE.MeshStandardMaterial({
-    color: 0x9e8f80,
+    color: 0xb8a694,
     flatShading: true,
-    roughness: 0.9,
+    roughness: 0.88,
   });
 
   // Simple blocky torso

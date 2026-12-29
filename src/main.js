@@ -88,8 +88,7 @@ function updateConnectionUI(connected, modeLabel) {
     hudStatusText.textContent = `2/2 Players Connected (${modeLabel})`;
   } else {
     hudStatusDot.className = 'dot waiting';
-    hudStatusText.textContent = 'Waiting for 2nd player...';
-    remotePlayer.hide();
+    hudStatusText.textContent = `Waiting for 2nd player... (${modeLabel})`;
   }
 }
 
@@ -142,6 +141,8 @@ function enterRoom(code, hostRole) {
       if (connected) {
         net?.sendHello(caveSeedNum);
         net?.sendState(localPlayer.getNetworkState());
+      } else {
+        remotePlayer.hide();
       }
     },
     onPeerJoinedRaw() {
@@ -293,7 +294,9 @@ if (urlRoom) {
 // --- Main Loop ---
 const clock = new THREE.Clock();
 let netAccumulator = 0;
-const NET_SEND_INTERVAL = 1 / 20; // 20 Hz state sync
+let helloAccumulator = 0;
+const P2P_SEND_INTERVAL = 1 / 20;   // 20 Hz over direct WebRTC P2P
+const RELAY_SEND_INTERVAL = 1 / 15; // 15 Hz over WSS MQTT fallback
 
 function animate() {
   requestAnimationFrame(animate);
@@ -305,10 +308,18 @@ function animate() {
     localPlayer.update(dt, elapsed, activeCave);
     remotePlayer.update(dt, elapsed);
 
+    const sendInterval = net?.isP2PActive() ? P2P_SEND_INTERVAL : RELAY_SEND_INTERVAL;
     netAccumulator += dt;
-    if (net && netAccumulator >= NET_SEND_INTERVAL) {
+    if (net && netAccumulator >= sendInterval) {
       netAccumulator = 0;
       net.sendState(localPlayer.getNetworkState());
+    }
+
+    // Periodic lightweight hello so late joiners sync seed immediately
+    helloAccumulator += dt;
+    if (net && helloAccumulator >= 2.5) {
+      helloAccumulator = 0;
+      net.sendHello(caveSeedNum);
     }
   } else {
     // Slow atmospheric camera drift in the dark preview cave behind the lobby menu
