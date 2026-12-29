@@ -16,6 +16,7 @@
 7. [Ease of Access: Loading, Onboarding & Cross-Device UX](#7-ease-of-access-loading-onboarding--cross-device-ux)
 8. [Distribution Channels & Platform Caveats](#8-distribution-channels--platform-caveats)
 9. [Project Selection Rubric & Pre-Launch Checklist](#9-project-selection-rubric--pre-launch-checklist)
+10. [Field-Validated Pattern: Zero-Backend Co-op on Static Hosting](#10-field-validated-pattern-zero-backend-co-op-on-static-hosting)
 
 ---
 
@@ -80,7 +81,7 @@ WebRTC enables direct browser-to-browser connections without routing gameplay pa
   - True **P2P games** (1v1 fighting games with rollback netcode, small 2–8 player co-op lobbies hosted by one player) where minimizing server bandwidth costs or direct peer-to-peer ping is paramount.
   - Games bundling **built-in voice/video chat** alongside gameplay state.
 - **When to avoid it:** Authoritative client-server action games. Running WebRTC server-side (e.g., via `geckos.io` or `webrtc-rs`) adds heavy ICE/STUN/DTLS complexity that **WebTransport now solves natively and more cleanly**.
-- **Important operational detail:** Roughly 10–20% of users sit behind symmetric NATs or strict firewalls where direct P2P hole-punching fails. Production P2P games **must** provision a **TURN relay server** (e.g., Cloudflare Calls TURN, Metered, or self-hosted `coturn`) so those users are never locked out.
+- **Important operational detail:** Roughly 10–20% of users sit behind symmetric NATs or strict firewalls where direct P2P hole-punching fails, and privacy-hardened browsers (such as **Brave**) can restrict unproxied WebRTC UDP candidates. Production P2P games **must** either provision a **TURN relay server** (e.g., Cloudflare Calls TURN, Metered, or self-hosted `coturn`) or pair WebRTC with an **automatic WSS relay fallback** (see [Section 10](#10-field-validated-pattern-zero-backend-co-op-on-static-hosting)) so those users are never locked out.
 
 ---
 
@@ -336,6 +337,7 @@ A browser game's superpower is **zero-install immediacy**. Every second of loadi
   - **Controllers:** Native browser **Gamepad API** for plug-and-play Xbox/PlayStation controllers.
 - **Web Audio Unlock:** Safari and Chrome block audio autoplay until the first user gesture (`pointerdown` / `keydown`). Initialize/resume your `AudioContext` inside the first click/tap handler.
 - **iOS Safari Memory Limits:** Mobile Safari aggressively reloads tabs that exceed ~300–500 MB of combined RAM/VRAM. Use KTX2 textures, pool objects to prevent garbage collection spikes, and dispose unused GPU buffers on scene transitions.
+- **Privacy-Hardened Browsers (Brave Shields & WebRTC Policies):** Brave can restrict unproxied WebRTC UDP ICE gathering or block third-party signaling/relay sockets when Shields are set to Aggressive. Always provide a WebSocket (`wss://`) fallback and surface a concise live connection indicator in the HUD (`Connecting relay...` → `Relay ready` → `WebRTC P2P` / `WSS Relay`) so users and developers immediately know whether the relay socket is reachable and which transport is active.
 - **PWA Support:** Add a `manifest.json` and lightweight Service Worker so frequent players can "Add to Home Screen" for full-screen app-like launches without app store fees or review delays.
 
 ---
@@ -387,5 +389,47 @@ Where your game lives is just as important as how fast it loads:
 - [ ] **Compression active:** Brotli enabled on CDN for `.js`/`.wasm`/`.glb`; textures converted to KTX2; 3D meshes Draco/Meshopt compressed.
 - [ ] **Zero-wall onboarding:** First-time visitor reaches live gameplay with **zero account creation** and minimal clicks.
 - [ ] **One-click invite link:** Opening a shared room link joins the exact match/lobby directly.
-- [ ] **Cross-browser verification:** Tested on Chrome (Desktop & Android), Safari (macOS & iOS), and Firefox — including WebGPU → WebGL2 fallback and Web Audio unlock on first gesture.
+- [ ] **Cross-browser verification:** Tested on Chrome (Desktop & Android), Brave (with Shields/WebRTC privacy defaults), Safari (macOS & iOS), and Firefox — including WebGPU → WebGL2 fallback, WSS relay fallback, and Web Audio unlock on first gesture.
+- [ ] **Live transport telemetry in HUD:** Displays relay readiness and active transport (`WebRTC P2P`, `WSS Relay`, or `WebTransport`/`WebSocket`) so stalled handshakes are immediately diagnosable.
 - [ ] **Responsive inputs:** Verified desktop mouse/keyboard and mobile touch layout (with `touch-action: none` and safe-area insets).
+
+---
+
+## 10. Field-Validated Pattern: Zero-Backend Co-op on Static Hosting
+
+> **Verified in Live Cross-PC Playtesting (Chrome ↔ Brave on GitHub Pages):** This section captures real-world findings validated while shipping a barebones 2-player first-person Three.js co-op prototype with zero backend hosting.
+
+### What Failed in Real-World Playtesting (and Why)
+1. **Default Public Nostr Signaling (`trystero/nostr`):** Many public Nostr relays experience SSL errors, timeouts, or drop ephemeral signaling events. Because both players generate the procedural level from the shared room code, both appeared to enter the "same room" while silently hanging on `"Waiting for 2nd player..."`.
+2. **WebRTC-Only P2P Without a Relay Fallback:** Even with healthy signaling, **Brave's WebRTC IP handling / Shields** or a home router's **Symmetric NAT** can stop the direct UDP DataChannel from opening when no TURN/WSS relay fallback exists.
+
+### The Verified 3-Layer Hybrid Architecture (Zero Server Cost)
+
+Pairing **pinned WSS MQTT brokers** for WebRTC signaling with a **direct WSS MQTT pub/sub fallback** and local `BroadcastChannel` solved both issues immediately across Chrome and Brave:
+
+```mermaid
+flowchart TD
+    A["Players Open Shared URL<br/>(?room=XXXX on GitHub Pages)"] --> B["Deterministic World Generation<br/>(Seed = roomCode + caveIndex)"]
+    A --> C["Layer 1: Trystero MQTT WebRTC P2P<br/>(Pinned live WSS brokers + STUN)"]
+    A --> D["Layer 2: Direct WSS MQTT Fallback<br/>(broker.emqx.io -> failover broker.hivemq.com)"]
+    A --> E["Layer 3: Local BroadcastChannel<br/>(Same-browser 2-tab instant sync)"]
+    C -- "DataChannel Opens" --> F["Active: WebRTC P2P (20 Hz)<br/>WSS state relay auto-pauses"]
+    C -- "Blocked by NAT / Brave" --> G["Active: WSS Relay (15 Hz)<br/>Seamless encrypted TCP play"]
+    E -- "Same PC Tabs" --> H["Active: Local Tabs (<5 ms)"]
+```
+
+#### Key Implementation Practices That Made It Reliable
+- **Pin Verified Live WSS Brokers (Avoid Random Relay Subsets):** Explicitly configure `relayUrls` (e.g., `wss://broker.emqx.io:8084/mqtt` with automatic failover to `wss://broker.hivemq.com:8884/mqtt`) so both players deterministically connect to the same broker rather than disjoint random subsets.
+- **Automatic Upgrade & Zero Duplicate Traffic:** Send compact state updates over the WSS MQTT topic at ~15 Hz while waiting for WebRTC P2P; the moment the WebRTC DataChannel opens, automatically pause WSS state publishing and run at 20 Hz over direct P2P.
+- **Deterministic Room-Code Seeding + Periodic `hello` Sync:** Derive the initial world seed directly from the 4-character room code (`roomCode + "-" + generationIndex`) so both players render the exact same level immediately before handshaking completes, and send a lightweight `hello` heartbeat every ~2.5s so late joiners or cave regenerations stay locked in sync.
+- **Visible HUD Connection State:** Showing `Waiting for 2nd player... (Connecting relay...)` → `(Relay ready)` → `2/2 Players Connected (WebRTC P2P | WSS Relay | Local Tabs)` makes it instantly clear whether a client is online, behind a blocked shield, or running P2P vs. relay.
+- **Zero-Build Static Deployment (GitHub Pages):**
+  - Include an empty `.nojekyll` file in the repo root for fast static deploys.
+  - Use relative asset paths (`./styles.css`, `./src/main.js`) and `new URL(window.location.href)` when building `?room=XXXX` invite links so subpath hosting (`https://<user>.github.io/<repo>/`) works seamlessly.
+  - Use standard `<script type="importmap">` pinned to HTTPS ESM CDNs (`three`, `trystero`, `mqtt`) for zero-install prototyping. GitHub Pages' automatic HTTPS enables Pointer Lock, WebRTC, and `navigator.clipboard.writeText` out of the box.
+
+### When to Graduate Beyond This Pattern
+This zero-backend hybrid stack is ideal for **prototypes, game jams, and small 2–4 player friend-group co-op**. Graduate to an **authoritative server** (Cloudflare Durable Objects / PartyServer, Colyseus, or a Rust `wtransport` server on Hathora/Rivet) once you need:
+- Public matchmaking lobbies (don't rely on shared public MQTT brokers for untrusted public traffic or privacy-sensitive rooms).
+- Server-side anti-cheat, authoritative enemy AI/combat validation, or persistent player progression.
+- Guaranteed SLA uptime and regional latency routing.
