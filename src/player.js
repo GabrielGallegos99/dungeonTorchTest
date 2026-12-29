@@ -1,26 +1,27 @@
 import * as THREE from 'three';
-import { createTorch, createDynamite, createPickaxe } from './torch.js';
+import { createTorch, createFireStaff, createPickaxe } from './torch.js';
+import { WALKABLE_NORMAL_Y } from './dungeon.js';
 
 const EYE_HEIGHT = 1.50;
 
-// Unified brisk fluid movement (no sprint, lower friction, higher speed)
-const MOVE_SPEED = 5.4;
-const GROUND_ACCEL = 28.0;
-const GROUND_FRICTION = 7.0;
-const AIR_ACCEL = 10.5;
-const AIR_DRAG = 0.9;
-const GRAVITY = 19.5;
-const JUMP_VELOCITY = 7.15;
-const COYOTE_TIME = 0.09;
+// Brisk, floaty movement (no sprint, lower friction, lighter gravity & floatier jump)
+const MOVE_SPEED = 5.6;
+const GROUND_ACCEL = 23.0;
+const GROUND_FRICTION = 5.2;
+const AIR_ACCEL = 14.5;
+const AIR_DRAG = 0.45;
+const GRAVITY = 13.6;
+const JUMP_VELOCITY = 6.25; // ~1.43m floaty single-jump arc
+const COYOTE_TIME = 0.11;
 
 const MOUSE_SENSITIVITY = 0.0022;
 const MAX_PITCH = Math.PI * 0.46;
 
-const SLOTS = ['torch', 'dynamite', 'pickaxe'];
+const SLOTS = ['torch', 'staff', 'pickaxe'];
 
 /**
- * First-person player controller with fluid inertia, single jump, smooth density-field
- * capsule collision, and 3 switchable items: Torch, Dynamite, Pickaxe.
+ * First-person player controller with floaty inertia, single jump, 65-degree non-slip
+ * slope collision, hold-to-mine Pickaxe, Fire Staff, and throwable Torch.
  */
 export function createLocalPlayer(camera, domElement, callbacks = {}) {
   const position = new THREE.Vector3(0, 4, 0);
@@ -31,15 +32,18 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   let landingDip = 0;
   let locked = false;
   let grounded = false;
+  let groundNormalY = 1.0;
   let coyoteTimer = 0;
   let jumpQueued = false;
+  let primaryHeld = false;
 
   // Inventory state
   let hasTorch = true;
-  let selectedSlot = 'torch'; // 'torch' | 'dynamite' | 'pickaxe'
+  let selectedSlot = 'torch'; // 'torch' | 'staff' | 'pickaxe'
   let actionCooldown = 0;
   let equipAnim = 0;
-  let swingAnim = 0; // 0..1 pickaxe swing arc
+  let swingAnim = 0;
+  let castAnim = 0;
 
   const keys = new Set();
 
@@ -49,12 +53,12 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   torch.group.rotation.set(0.14, 0, -0.06);
   camera.add(torch.group);
 
-  const dynamite = createDynamite({ isLocal: true });
-  dynamite.group.position.set(0.34, -0.32, -0.50);
-  dynamite.group.rotation.set(0.22, -0.18, -0.08);
-  dynamite.group.visible = false;
-  dynamite.light.visible = false;
-  camera.add(dynamite.group);
+  const staff = createFireStaff({ isLocal: true });
+  staff.group.position.set(0.38, -0.38, -0.56);
+  staff.group.rotation.set(0.16, -0.10, -0.05);
+  staff.group.visible = false;
+  staff.light.visible = false;
+  camera.add(staff.group);
 
   const pickaxe = createPickaxe();
   pickaxe.group.position.set(0.38, -0.30, -0.52);
@@ -68,7 +72,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   const aimDir = new THREE.Vector3();
 
   function getActiveItem() {
-    if (selectedSlot === 'dynamite') return 'dynamite';
+    if (selectedSlot === 'staff') return 'staff';
     if (selectedSlot === 'pickaxe') return 'pickaxe';
     return hasTorch ? 'torch' : 'none';
   }
@@ -77,8 +81,8 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     const active = getActiveItem();
     torch.group.visible = active === 'torch';
     torch.light.visible = active === 'torch';
-    dynamite.group.visible = active === 'dynamite';
-    dynamite.light.visible = active === 'dynamite';
+    staff.group.visible = active === 'staff';
+    staff.light.visible = active === 'staff';
     pickaxe.group.visible = active === 'pickaxe';
     callbacks.onInventoryChange?.({ hasTorch, selectedSlot, activeItem: active });
   }
@@ -88,13 +92,13 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     selectedSlot = slot;
     equipAnim = 1;
     swingAnim = 0;
+    castAnim = 0;
     syncHeldVisuals();
   }
 
   function cycleSlot(dir = 1) {
-    const idx = SLOTS.indexOf(selectedSlot);
-    const next = SLOTS[(idx + dir + SLOTS.length) % SLOTS.length];
-    selectSlot(next);
+    const i = SLOTS.indexOf(selectedSlot);
+    selectSlot(SLOTS[(i + dir + SLOTS.length) % SLOTS.length]);
   }
 
   function giveTorch() {
@@ -110,6 +114,8 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     actionCooldown = 0;
     equipAnim = 0;
     swingAnim = 0;
+    castAnim = 0;
+    primaryHeld = false;
     syncHeldVisuals();
   }
 
@@ -121,35 +127,35 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     camera.getWorldDirection(aimDir);
 
     if (active === 'pickaxe') {
-      actionCooldown = 0.34;
+      actionCooldown = 0.30;
       swingAnim = 1.0;
       callbacks.onMineSwing?.(camera.position.clone(), aimDir.clone());
       return;
     }
 
-    // Spawn safely inside the player's collision sphere so point-blank throws never clip terrain
     const spawnOrigin = new THREE.Vector3()
       .copy(camera.position)
-      .addScaledVector(aimDir, 0.24)
+      .addScaledVector(aimDir, 0.28)
       .add(new THREE.Vector3(0, -0.06, 0));
 
     if (active === 'torch') {
       const throwVel = aimDir
         .clone()
-        .multiplyScalar(8.6)
-        .add(new THREE.Vector3(velocity.x * 0.28, 1.8 + Math.max(0, velocity.y * 0.2), velocity.z * 0.28));
+        .multiplyScalar(8.4)
+        .add(new THREE.Vector3(velocity.x * 0.25, 1.8 + Math.max(0, velocity.y * 0.2), velocity.z * 0.25));
       hasTorch = false;
       actionCooldown = 0.28;
       syncHeldVisuals();
       callbacks.onThrowTorch?.(spawnOrigin, throwVel);
-    } else if (active === 'dynamite') {
-      const throwVel = aimDir
+    } else if (active === 'staff') {
+      // Heavy fireball with clear gravity drop arc
+      const castVel = aimDir
         .clone()
-        .multiplyScalar(11.0)
-        .add(new THREE.Vector3(velocity.x * 0.32, 2.2 + Math.max(0, velocity.y * 0.25), velocity.z * 0.32));
-      actionCooldown = 0.42;
-      equipAnim = 1;
-      callbacks.onThrowDynamite?.(spawnOrigin, throwVel);
+        .multiplyScalar(13.6)
+        .add(new THREE.Vector3(velocity.x * 0.25, 2.5 + Math.max(0, velocity.y * 0.2), velocity.z * 0.25));
+      actionCooldown = 0.55;
+      castAnim = 1.0;
+      callbacks.onCastFireball?.(spawnOrigin, castVel);
     }
   }
 
@@ -165,7 +171,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     } else if (e.code === 'Digit1') {
       selectSlot('torch');
     } else if (e.code === 'Digit2') {
-      selectSlot('dynamite');
+      selectSlot('staff');
     } else if (e.code === 'Digit3') {
       selectSlot('pickaxe');
     } else if (e.code === 'KeyQ' && !e.repeat) {
@@ -189,9 +195,16 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   function onMouseDown(e) {
     if (!locked) return;
     if (e.button === 0) {
+      primaryHeld = true;
       tryPrimaryAction();
     } else if (e.button === 2) {
       callbacks.onPickupRequest?.();
+    }
+  }
+
+  function onMouseUp(e) {
+    if (e.button === 0) {
+      primaryHeld = false;
     }
   }
 
@@ -211,6 +224,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     if (!locked) {
       keys.clear();
       jumpQueued = false;
+      primaryHeld = false;
     }
   }
 
@@ -218,6 +232,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('mousemove', onMouseMove);
   window.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('mouseup', onMouseUp);
   window.addEventListener('wheel', onWheel, { passive: true });
   window.addEventListener('contextmenu', onContextMenu);
   document.addEventListener('pointerlockchange', onPointerLockChange);
@@ -230,8 +245,10 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     bobTimer = 0;
     landingDip = 0;
     grounded = true;
+    groundNormalY = 1.0;
     coyoteTimer = 0;
     jumpQueued = false;
+    primaryHeld = false;
     syncCamera(0);
   }
 
@@ -246,12 +263,18 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   function update(dt, elapsed, cave) {
     if (actionCooldown > 0) actionCooldown = Math.max(0, actionCooldown - dt);
     if (equipAnim > 0) equipAnim = Math.max(0, equipAnim - dt * 4.8);
-    if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.6);
+    if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.8);
+    if (castAnim > 0) castAnim = Math.max(0, castAnim - dt * 3.5);
+
+    // Hold-to-mine while holding Left Click with Pickaxe
+    if (primaryHeld && locked && getActiveItem() === 'pickaxe' && actionCooldown <= 0) {
+      tryPrimaryAction();
+    }
 
     const wasGrounded = grounded;
     const prevVelY = velocity.y;
 
-    // 1. Unified brisk fluid movement (no sprint, lower friction)
+    // 1. Floaty brisk horizontal movement (no sprint, lower friction, high air control)
     let inputZ = 0;
     let inputX = 0;
     if (locked) {
@@ -295,12 +318,12 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       const scale = MOVE_SPEED / horizSpeed;
       velocity.x *= scale;
       velocity.z *= scale;
-    } else if (horizSpeed < 0.025 && wishDir.lengthSq() === 0) {
+    } else if (horizSpeed < 0.02 && wishDir.lengthSq() === 0) {
       velocity.x = 0;
       velocity.z = 0;
     }
 
-    // 2. Single jump with coyote grace
+    // 2. Floaty single jump with coyote grace
     if (grounded) {
       coyoteTimer = COYOTE_TIME;
     } else {
@@ -316,35 +339,55 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       }
     }
 
-    // 3. Gravity + smooth capsule collision against Surface Nets density field
-    velocity.y -= GRAVITY * dt;
+    // 3. Apply gravity ONLY when airborne or on steep slopes (> 65 deg) so standing/walking
+    // on walkable slopes (<= 65 deg) has ZERO slipping and ZERO jitter!
+    if (!grounded || groundNormalY < WALKABLE_NORMAL_Y) {
+      velocity.y -= GRAVITY * dt;
+    } else {
+      velocity.y = 0;
+    }
+
     position.addScaledVector(velocity, dt);
 
     if (cave) {
-      grounded = cave.resolvePlayerCapsule(position, velocity, wasGrounded);
+      const res = cave.resolvePlayerCapsule(position, velocity, wasGrounded);
+      grounded = res.grounded;
+      groundNormalY = res.groundNormalY;
     }
 
-    if (!wasGrounded && grounded && prevVelY < -3.0) {
-      landingDip = Math.min(0.11, Math.abs(prevVelY) * 0.012);
+    if (!wasGrounded && grounded && prevVelY < -2.6) {
+      landingDip = Math.min(0.10, Math.abs(prevVelY) * 0.012);
     }
-    landingDip *= Math.exp(-14 * dt);
+    landingDip *= Math.exp(-12 * dt);
 
-    // 4. Head & held-item bobbing
+    // 4. Head & viewmodel bobbing
     const actualHorizSpeed = Math.hypot(velocity.x, velocity.z);
     if (grounded && actualHorizSpeed > 0.35) {
-      bobTimer += dt * (7.5 + actualHorizSpeed * 0.55);
+      bobTimer += dt * (7.2 + actualHorizSpeed * 0.5);
     }
     const bobScale = grounded ? Math.min(1, actualHorizSpeed / MOVE_SPEED) : 0;
-    const headBob = Math.sin(bobTimer) * 0.042 * bobScale;
+    const headBob = Math.sin(bobTimer) * 0.038 * bobScale;
     syncCamera(headBob);
 
-    const swayX = Math.cos(bobTimer * 0.5) * 0.022 * bobScale;
-    const swayY = Math.abs(Math.sin(bobTimer * 0.5)) * -0.022 * bobScale
+    const swayX = Math.cos(bobTimer * 0.5) * 0.02 * bobScale;
+    const swayY = Math.abs(Math.sin(bobTimer * 0.5)) * -0.02 * bobScale
       + Math.sin(elapsed * 1.8) * 0.005
       - equipAnim * 0.16;
 
     torch.group.position.set(0.36 + swayX, -0.34 + swayY, -0.54);
-    dynamite.group.position.set(0.34 + swayX, -0.32 + swayY, -0.50);
+
+    // Fire Staff recoil pulse on cast
+    const castKick = Math.sin(castAnim * Math.PI);
+    staff.group.position.set(
+      0.38 + swayX,
+      -0.38 + swayY + castKick * 0.05,
+      -0.56 + castKick * 0.10
+    );
+    staff.group.rotation.set(
+      0.16 + castKick * 0.28,
+      -0.10,
+      -0.05
+    );
 
     // Pickaxe swing arc animation
     const swingCurve = Math.sin(swingAnim * Math.PI);
@@ -360,7 +403,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     );
 
     if (torch.group.visible) torch.update(elapsed);
-    if (dynamite.group.visible) dynamite.update(elapsed, 0.15);
+    if (staff.group.visible) staff.update(elapsed);
   }
 
   function requestLock() {
@@ -369,7 +412,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
         const res = domElement.requestPointerLock();
         if (res && typeof res.catch === 'function') res.catch(() => {});
       } catch {
-        // Ignore browser pointer-lock rejections
+        // Ignore
       }
     }
   }
@@ -383,7 +426,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     const active = getActiveItem();
     const itemCode =
       active === 'torch' ? 't' :
-      active === 'dynamite' ? 'd' :
+      active === 'staff' ? 'f' :
       active === 'pickaxe' ? 'p' : 'n';
     return {
       x: Math.round(position.x * 1000) / 1000,

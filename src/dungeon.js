@@ -27,7 +27,7 @@ function createRng(seed) {
 }
 
 /**
- * Deterministic 3D integer hash in [-1, 1] for subtle low-poly stone facet variation.
+ * Deterministic 3D integer hash in [-1, 1] for subtle low-poly stone variation.
  */
 function cellNoise(ix, iy, iz, salt) {
   let n = Math.imul(ix, 374761393)
@@ -39,9 +39,9 @@ function cellNoise(ix, iy, iz, salt) {
   return ((n >>> 0) / 4294967295) * 2 - 1;
 }
 
-// Finer 3D scalar-field grid (Surface Nets produces smooth, connected low-poly caves)
+// Consistent, finely incremented 3D grid for smooth connected triangular Surface Nets
 export const VX = 1.15;
-export const VY = 0.90;
+export const VY = 0.92;
 export const VZ = 1.15;
 
 const SIZE_X = 38;
@@ -49,12 +49,14 @@ const SIZE_Y = 16;
 const SIZE_Z = 38;
 const CHUNK_SIZE = 8;
 
-// 12 edges of a unit dual cell (pairs of corner indices 0..7)
-// Corner index bit layout: bit0 = x, bit1 = y, bit2 = z
+// Walkable slope cutoff: player only slips on slopes STEEPER than 65 degrees
+// cos(65 deg) ≈ 0.4226
+export const WALKABLE_NORMAL_Y = Math.cos((65 * Math.PI) / 180);
+
 const CELL_EDGES = [
-  [0, 1], [2, 3], [4, 5], [6, 7], // X-aligned edges
-  [0, 2], [1, 3], [4, 6], [5, 7], // Y-aligned edges
-  [0, 4], [1, 5], [2, 6], [3, 7], // Z-aligned edges
+  [0, 1], [2, 3], [4, 5], [6, 7],
+  [0, 2], [1, 3], [4, 6], [5, 7],
+  [0, 4], [1, 5], [2, 6], [3, 7],
 ];
 
 const CORNER_OFFSETS = [
@@ -62,18 +64,22 @@ const CORNER_OFFSETS = [
   [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
 ];
 
+const CARDINAL_6 = [
+  [1, 0, 0], [-1, 0, 0],
+  [0, 1, 0], [0, -1, 0],
+  [0, 0, 1], [0, 0, -1],
+];
+
 /**
- * Generates a connected, smooth low-poly semi-voxel cave using 3D Surface Nets
- * over a continuous scalar density field (> 0 solid stone, <= 0 open air),
- * with matching continuous-field collision, single-voxel pickaxe mining, and dynamite carving.
+ * Generates a connected, consistently-faceted triangular low-poly semi-voxel cave
+ * using clamped Surface Nets + shortest-diagonal triangulation + tiny-floater cleanup,
+ * with non-jittering 65-degree slope collision, cone pickaxe mining, and heavy fireball blasts.
  */
 export function generateCave(seedString) {
   const seed = hashString(seedString);
   const rng = createRng(seed);
 
-  // Continuous signed density field in [-1, 1]: > 0 solid rock, <= 0 open air
   const density = new Float32Array(SIZE_X * SIZE_Y * SIZE_Z).fill(1.0);
-  // 0..255 scorch darkening around explosions
   const scorch = new Uint8Array(SIZE_X * SIZE_Y * SIZE_Z);
 
   const halfW = ((SIZE_X - 1) * VX) / 2;
@@ -92,9 +98,6 @@ export function generateCave(seedString) {
   function worldToGridY(wy) { return wy / VY; }
   function worldToGridZ(wz) { return (wz + halfD) / VZ; }
 
-  /**
-   * Smoothly carves an ellipsoidal cave volume into the density field.
-   */
   function carveEllipsoid(cx, cy, cz, rx, ry, rz, flatFloorY = null) {
     const x0 = Math.max(2, Math.floor(cx - rx - 1));
     const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx + 1));
@@ -111,7 +114,6 @@ export function generateCave(seedString) {
           const dz = (z - cz) / rz;
           let d = Math.sqrt(dx * dx + dy * dy + dz * dz) - 1.0;
 
-          // Keep cavern floors gently walkable while walls & ceilings stay arched
           if (flatFloorY !== null) {
             const floorDist = (flatFloorY - y) * 0.72;
             d = Math.max(d, floorDist);
@@ -119,17 +121,12 @@ export function generateCave(seedString) {
 
           const val = Math.max(-1.0, Math.min(1.0, d * 1.45));
           const i = idx(x, y, z);
-          if (val < density[i]) {
-            density[i] = val;
-          }
+          if (val < density[i]) density[i] = val;
         }
       }
     }
   }
 
-  /**
-   * Adds a smooth low-poly rock feature (pillar, ledge, mound) back into the density field.
-   */
   function addEllipsoid(cx, cy, cz, rx, ry, rz) {
     const x0 = Math.max(2, Math.floor(cx - rx - 1));
     const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx + 1));
@@ -147,17 +144,12 @@ export function generateCave(seedString) {
           const d = 1.0 - Math.sqrt(dx * dx + dy * dy + dz * dz);
           const val = Math.max(-1.0, Math.min(1.0, d * 1.4));
           const i = idx(x, y, z);
-          if (val > density[i]) {
-            density[i] = val;
-          }
+          if (val > density[i]) density[i] = val;
         }
       }
     }
   }
 
-  /**
-   * Carves a smoothly sloped winding cave tunnel connecting two chambers at different elevations.
-   */
   function carveSlopedTunnel(r0, r1) {
     const midX = (r0.x + r1.x) * 0.5 + (rng() - 0.5) * 4.5;
     const midZ = (r0.z + r1.z) * 0.5 + (rng() - 0.5) * 4.5;
@@ -169,28 +161,65 @@ export function generateCave(seedString) {
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const omt = 1 - t;
-      // Quadratic Bezier curve for organic cave bends
       const x = omt * omt * r0.x + 2 * omt * t * midX + t * t * r1.x;
       const z = omt * omt * r0.z + 2 * omt * t * midZ + t * t * r1.z;
       const floorY = omt * omt * r0.floorY + 2 * omt * t * midY + t * t * r1.floorY;
 
-      carveEllipsoid(x, floorY + 1.8, z, 1.85, 2.25, 1.85, floorY);
+      carveEllipsoid(x, floorY + 1.85, z, 1.9, 2.3, 1.9, floorY);
     }
   }
 
-  // 1. Central starting chamber at mid elevation (floorY = 5.0)
+  /**
+   * Removes isolated tiny floating stone specks (solid nodes with <= 1 solid cardinal neighbor)
+   * so digging or blasting never leaves microscopic floating crumbs in mid-air.
+   */
+  function pruneTinyFloaters(x0, x1, y0, y1, z0, z1, dirtySet = null) {
+    const minX = Math.max(2, x0);
+    const maxX = Math.min(SIZE_X - 3, x1);
+    const minY = Math.max(2, y0);
+    const maxY = Math.min(SIZE_Y - 3, y1);
+    const minZ = Math.max(2, z0);
+    const maxZ = Math.min(SIZE_Z - 3, z1);
+
+    for (let pass = 0; pass < 2; pass++) {
+      const toRemove = [];
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          for (let x = minX; x <= maxX; x++) {
+            const i = idx(x, y, z);
+            if (density[i] <= 0) continue;
+
+            let solidNeighbors = 0;
+            for (const [dx, dy, dz] of CARDINAL_6) {
+              if (density[idx(x + dx, y + dy, z + dz)] > 0) solidNeighbors++;
+            }
+            if (solidNeighbors <= 1) {
+              toRemove.push([x, y, z, i]);
+            }
+          }
+        }
+      }
+      if (toRemove.length === 0) break;
+      for (const [x, _y, z, i] of toRemove) {
+        density[i] = -0.65;
+        if (dirtySet) markChunksAround(dirtySet, x, z);
+      }
+    }
+  }
+
+  // 1. Central starting chamber (floorY = 5.0)
   const centerX = Math.floor(SIZE_X / 2);
   const centerZ = Math.floor(SIZE_Z / 2);
   const spawnFloorY = 5.0;
   carveEllipsoid(centerX, spawnFloorY + 2.5, centerZ, 4.4, 3.6, 4.4, spawnFloorY);
 
-  // Add a smooth climbable rock ledge on one side of spawn chamber for immediate verticality
+  // Climbable smooth stone ledge near spawn
   const ledgeDir = rng() < 0.5 ? -1 : 1;
-  addEllipsoid(centerX + ledgeDir * 3.1, spawnFloorY + 0.55, centerZ, 1.4, 0.95, 2.5);
+  addEllipsoid(centerX + ledgeDir * 3.2, spawnFloorY + 0.55, centerZ, 1.45, 0.95, 2.5);
 
-  // 2. Carve 6–7 multi-elevation side caverns (sunken lower grottos + raised upper galleries)
+  // 2. Carve multi-elevation side caverns
   const rooms = [{ x: centerX, z: centerZ, floorY: spawnFloorY }];
-  const elevationPalette = [2.6, 3.5, 5.0, 6.4, 7.6];
+  const elevationPalette = [2.6, 3.6, 5.0, 6.4, 7.6];
   const targetRooms = 7;
 
   for (let attempt = 0; attempt < 70 && rooms.length < targetRooms; attempt++) {
@@ -199,23 +228,21 @@ export function generateCave(seedString) {
     const x = 5 + rng() * (SIZE_X - 10);
     const z = 5 + rng() * (SIZE_Z - 10);
 
-    const tooClose = rooms.some((r) => Math.hypot(r.x - x, r.z - z) < 8.5);
-    if (tooClose) continue;
+    if (rooms.some((r) => Math.hypot(r.x - x, r.z - z) < 8.5)) continue;
 
     let floorY;
-    if (rooms.length === 1) floorY = 7.4; // guaranteed elevated upper chamber
-    else if (rooms.length === 2) floorY = 2.6; // guaranteed lower grotto
+    if (rooms.length === 1) floorY = 7.4;
+    else if (rooms.length === 2) floorY = 2.6;
     else floorY = elevationPalette[Math.floor(rng() * elevationPalette.length)];
 
     const ry = 2.8 + rng() * 1.3;
     carveEllipsoid(x, floorY + ry * 0.72, z, rx, ry, rz, floorY);
 
-    // Occasional smooth stone pillar or raised rock shelf inside larger chambers
     if (rx > 3.3 && rz > 3.3 && rng() < 0.65) {
       if (rng() < 0.55) {
-        addEllipsoid(x + (rng() - 0.5) * 1.2, floorY + 2.2, z + (rng() - 0.5) * 1.2, 1.05, 3.5, 1.05);
+        addEllipsoid(x + (rng() - 0.5) * 1.2, floorY + 2.2, z + (rng() - 0.5) * 1.2, 1.15, 3.5, 1.15);
       } else {
-        addEllipsoid(x, floorY + 0.45, z, 1.7, 0.9, 1.7);
+        addEllipsoid(x, floorY + 0.45, z, 1.75, 0.9, 1.75);
       }
     }
 
@@ -241,22 +268,21 @@ export function generateCave(seedString) {
     if (a !== b) carveSlopedTunnel(a, b);
   }
 
-  // 4. Add subtle organic rock undulation (keeps floors comfortable & outer shell solid)
+  // 4. Gentle organic stone variation (restrained so triangle sizes stay consistent)
   for (let y = 2; y <= SIZE_Y - 3; y++) {
     for (let z = 2; z <= SIZE_Z - 3; z++) {
       for (let x = 2; x <= SIZE_X - 3; x++) {
-        // Keep spawn center clean & flat
         if (Math.hypot(x - centerX, z - centerZ) < 2.6 && Math.abs(y - spawnFloorY) < 2.2) continue;
         const i = idx(x, y, z);
-        if (Math.abs(density[i]) < 0.85) {
-          const n = cellNoise(x, y, z, seed + 17) * 0.14;
+        if (Math.abs(density[i]) < 0.8) {
+          const n = cellNoise(x, y, z, seed + 17) * 0.11;
           density[i] = Math.max(-1.0, Math.min(1.0, density[i] + n));
         }
       }
     }
   }
 
-  // 5. Enforce indestructible solid bedrock outer shell (2-voxel border)
+  // 5. Indestructible outer bedrock shell & clean initial floaters
   for (let y = 0; y < SIZE_Y; y++) {
     for (let z = 0; z < SIZE_Z; z++) {
       for (let x = 0; x < SIZE_X; x++) {
@@ -270,6 +296,7 @@ export function generateCave(seedString) {
       }
     }
   }
+  pruneTinyFloaters(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3);
 
   // --- Continuous Density Sampling & Analytic Surface Normal ---
   function sampleDensity(wx, wy, wz) {
@@ -309,10 +336,10 @@ export function generateCave(seedString) {
   }
 
   /**
-   * Returns unit normal pointing from solid rock OUT into open air.
+   * Unit normal pointing from solid rock OUT into open air.
    */
   function sampleAirNormal(wx, wy, wz, out = new THREE.Vector3()) {
-    const eps = 0.22;
+    const eps = 0.24;
     const nx = sampleDensity(wx - eps, wy, wz) - sampleDensity(wx + eps, wy, wz);
     const ny = sampleDensity(wx, wy - eps, wz) - sampleDensity(wx, wy + eps, wz);
     const nz = sampleDensity(wx, wy, wz - eps) - sampleDensity(wx, wy, wz + eps);
@@ -326,7 +353,7 @@ export function generateCave(seedString) {
     return out;
   }
 
-  // --- Chunked Surface Nets Mesher ---
+  // --- Chunked Clamped Surface Nets Mesher (Consistent Triangular Wrapping) ---
   const group = new THREE.Group();
   group.name = 'CaveSurfaceNetsGroup';
 
@@ -342,8 +369,8 @@ export function generateCave(seedString) {
   const chunkMeshes = new Array(chunksX * chunksZ).fill(null);
 
   /**
-   * Computes the smooth Surface Nets vertex inside dual cell (cx, cy, cz),
-   * or returns null if all 8 corners have the same sign.
+   * Computes a clamped dual-cell vertex in [0.22, 0.78] so neighboring vertices never
+   * pinch or overlap into sliver edges, yielding consistent low-poly triangular wrapping.
    */
   function computeCellVertex(cx, cy, cz) {
     if (cx < 0 || cx >= SIZE_X - 1 || cy < 0 || cy >= SIZE_Y - 1 || cz < 0 || cz >= SIZE_Z - 1) {
@@ -375,7 +402,9 @@ export function generateCave(seedString) {
       const vb = vals[b];
       if ((va > 0) === (vb > 0)) continue;
 
-      const t = va / (va - vb);
+      // Clamp edge interpolation away from 0/1 to prevent tiny pinched cross-sections
+      const rawT = va / (va - vb);
+      const t = Math.max(0.24, Math.min(0.76, rawT));
       const oa = CORNER_OFFSETS[a];
       const ob = CORNER_OFFSETS[b];
       sx += oa[0] + (ob[0] - oa[0]) * t;
@@ -387,16 +416,28 @@ export function generateCave(seedString) {
     if (crossings === 0) return null;
 
     const inv = 1 / crossings;
-    // Tiny deterministic low-poly facet nudge keeps organic stone texture without jagged spikes
-    const nx = cellNoise(cx, cy, cz, seed + 41) * 0.045;
-    const ny = cellNoise(cx, cy, cz, seed + 53) * 0.035;
-    const nz = cellNoise(cx, cy, cz, seed + 67) * 0.045;
+    // Clamp final dual vertex strictly inside [0.22, 0.78] for uniform triangle sizes & zero overlap
+    const lx = Math.max(0.22, Math.min(0.78, sx * inv));
+    const ly = Math.max(0.22, Math.min(0.78, sy * inv));
+    const lz = Math.max(0.22, Math.min(0.78, sz * inv));
+
+    // Subtle organic variation that never causes adjacent cells to collide
+    const nx = cellNoise(cx, cy, cz, seed + 41) * 0.04;
+    const ny = cellNoise(cx, cy, cz, seed + 53) * 0.03;
+    const nz = cellNoise(cx, cy, cz, seed + 67) * 0.04;
 
     return [
-      gridToWorldX(cx + sx * inv) + nx,
-      gridToWorldY(cy + sy * inv) + ny,
-      gridToWorldZ(cz + sz * inv) + nz,
+      gridToWorldX(cx + lx) + nx,
+      gridToWorldY(cy + ly) + ny,
+      gridToWorldZ(cz + lz) + nz,
     ];
+  }
+
+  function distSq3(a, b) {
+    const dx = a[0] - b[0];
+    const dy = a[1] - b[1];
+    const dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz;
   }
 
   function buildChunk(chunkX, chunkZ) {
@@ -408,13 +449,11 @@ export function generateCave(seedString) {
       chunkMeshes[chunkIdx] = null;
     }
 
-    // Edge coordinates owned by this chunk
     const xStart = Math.max(1, chunkX * CHUNK_SIZE);
     const zStart = Math.max(1, chunkZ * CHUNK_SIZE);
     const xEnd = Math.min(SIZE_X - 2, (chunkX + 1) * CHUNK_SIZE - 1);
     const zEnd = Math.min(SIZE_Z - 2, (chunkZ + 1) * CHUNK_SIZE - 1);
 
-    // Local cache of dual-cell vertices covering [xStart-1 .. xEnd] x [0 .. SIZE_Y-2] x [zStart-1 .. zEnd]
     const cxMin = xStart - 1;
     const czMin = zStart - 1;
     const spanX = xEnd - cxMin + 1;
@@ -434,27 +473,36 @@ export function generateCave(seedString) {
     const positions = [];
     const colors = [];
 
+    // Split each quad along its SHORTER diagonal for consistent, balanced triangular wrapping
     function pushQuad(v0, v1, v2, v3, gx, gy, gz) {
       if (!v0 || !v1 || !v2 || !v3) return;
 
       const sVal = scorch[idx(gx, gy, gz)] / 255;
       const elevTint = (gy / SIZE_Y) * 0.07;
-      const noiseTint = cellNoise(gx, gy, gz, seed + 89) * 0.032;
+      const noiseTint = cellNoise(gx, gy, gz, seed + 89) * 0.03;
       const isBedrock = gy <= 2 || gx <= 2 || gx >= SIZE_X - 3 || gz <= 2 || gz >= SIZE_Z - 3;
       const base = (isBedrock ? 0.18 : 0.28 + elevTint) + noiseTint;
       const charMult = 1 - sVal * 0.68;
 
-      const c1 = Math.max(0.03, Math.min(1, (base + 0.018) * charMult));
+      const c1 = Math.max(0.03, Math.min(1, (base + 0.016) * charMult));
       const c2 = Math.max(0.03, Math.min(1, (base - 0.012) * charMult));
 
       const r1 = c1 * 0.97, g1 = c1 * 0.94, b1 = c1 * 0.90;
       const r2 = c2 * 0.96, g2 = c2 * 0.93, b2 = c2 * 0.90;
 
-      positions.push(...v0, ...v1, ...v2);
-      colors.push(r1, g1, b1, r1, g1, b1, r1, g1, b1);
+      if (distSq3(v0, v2) <= distSq3(v1, v3)) {
+        positions.push(...v0, ...v1, ...v2);
+        colors.push(r1, g1, b1, r1, g1, b1, r1, g1, b1);
 
-      positions.push(...v0, ...v2, ...v3);
-      colors.push(r2, g2, b2, r2, g2, b2, r2, g2, b2);
+        positions.push(...v0, ...v2, ...v3);
+        colors.push(r2, g2, b2, r2, g2, b2, r2, g2, b2);
+      } else {
+        positions.push(...v0, ...v1, ...v3);
+        colors.push(r1, g1, b1, r1, g1, b1, r1, g1, b1);
+
+        positions.push(...v1, ...v2, ...v3);
+        colors.push(r2, g2, b2, r2, g2, b2, r2, g2, b2);
+      }
     }
 
     for (let y = 1; y <= SIZE_Y - 2; y++) {
@@ -462,7 +510,6 @@ export function generateCave(seedString) {
         for (let x = xStart; x <= xEnd; x++) {
           const d0 = density[idx(x, y, z)] > 0;
 
-          // Edge along +X: (x,y,z) -> (x+1,y,z)
           if (x + 1 < SIZE_X) {
             const dx = density[idx(x + 1, y, z)] > 0;
             if (d0 !== dx) {
@@ -475,7 +522,6 @@ export function generateCave(seedString) {
             }
           }
 
-          // Edge along +Y: (x,y,z) -> (x,y+1,z)
           if (y + 1 < SIZE_Y) {
             const dy = density[idx(x, y + 1, z)] > 0;
             if (d0 !== dy) {
@@ -488,7 +534,6 @@ export function generateCave(seedString) {
             }
           }
 
-          // Edge along +Z: (x,y,z) -> (x,y,z+1)
           if (z + 1 < SIZE_Z) {
             const dz = density[idx(x, y, z + 1)] > 0;
             if (d0 !== dz) {
@@ -536,7 +581,6 @@ export function generateCave(seedString) {
     }
   }
 
-  // Initial build of all chunks
   for (let cz = 0; cz < chunksZ; cz++) {
     for (let cx = 0; cx < chunksX; cx++) {
       buildChunk(cx, cz);
@@ -544,53 +588,127 @@ export function generateCave(seedString) {
   }
 
   /**
-   * Breaks a single voxel at integer grid coordinates (gx, gy, gz) with a pickaxe.
-   * Respects indestructible bedrock shell. Rebuilds touched chunks smoothly.
+   * Raycasts for the pickaxe and gathers all solid interior voxels inside a small forward cone
+   * around the impact point (targeting 1–4 adjacent voxels cleanly per swing).
    */
-  function mineVoxel(gx, gy, gz) {
-    if (!inInterior(gx, gy, gz)) return null;
-    const i = idx(gx, gy, gz);
-    if (density[i] <= 0) return null;
+  function raycastMineCone(origin, dir, maxDist = 3.5) {
+    const step = 0.08;
+    for (let t = 0.2; t <= maxDist; t += step) {
+      const px = origin.x + dir.x * t;
+      const py = origin.y + dir.y * t;
+      const pz = origin.z + dir.z * t;
+      if (sampleDensity(px, py, pz) > 0) {
+        // Center of the small mining cone slightly inside the struck surface
+        const coneCenterX = px + dir.x * 0.35;
+        const coneCenterY = py + dir.y * 0.35;
+        const coneCenterZ = pz + dir.z * 0.35;
 
-    // Carve this single grid node cleanly into air while keeping smooth connected walls
-    density[i] = -0.78;
-    const dirty = new Set();
-    markChunksAround(dirty, gx, gz);
+        const gx0 = Math.round(worldToGridX(coneCenterX));
+        const gy0 = Math.round(worldToGridY(coneCenterY));
+        const gz0 = Math.round(worldToGridZ(coneCenterZ));
 
-    // Lightly soften immediate neighbors only slightly if very sharp so cavity connects organically
-    const dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-    for (const [dx, dy, dz] of dirs) {
-      const nx = gx + dx, ny = gy + dy, nz = gz + dz;
-      if (!inInterior(nx, ny, nz)) continue;
-      const ni = idx(nx, ny, nz);
-      if (density[ni] > 0.35) {
-        density[ni] = Math.max(0.25, density[ni] - 0.12);
+        const coneRadius = 1.08; // Tight cone covering ~1–4 voxels
+        const candidates = [];
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const cx = gx0 + dx;
+              const cy = gy0 + dy;
+              const cz = gz0 + dz;
+              if (!inInterior(cx, cy, cz)) continue;
+              if (density[idx(cx, cy, cz)] <= 0) continue;
+
+              const wx = gridToWorldX(cx);
+              const wy = gridToWorldY(cy);
+              const wz = gridToWorldZ(cz);
+
+              const distToCenter = Math.hypot(wx - coneCenterX, wy - coneCenterY, wz - coneCenterZ);
+              if (distToCenter > coneRadius) continue;
+
+              // Ensure voxel lies inside a forward cone from the player's camera (~32 deg half-angle)
+              const vx = wx - origin.x;
+              const vy = wy - origin.y;
+              const vz = wz - origin.z;
+              const vLen = Math.hypot(vx, vy, vz);
+              if (vLen > maxDist + 0.95) continue;
+              const cosAngle = (vx * dir.x + vy * dir.y + vz * dir.z) / Math.max(0.001, vLen);
+              if (cosAngle < 0.78 && distToCenter > 0.72) continue;
+
+              candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter });
+            }
+          }
+        }
+
+        if (candidates.length === 0) return null;
+        candidates.sort((a, b) => a.d - b.d);
+
+        // Cap to at most 4 voxels per cone swing so mining feels chunky and controlled
+        const cells = candidates.slice(0, 4).map((c) => [c.gx, c.gy, c.gz]);
+        return {
+          cells,
+          hitPos: new THREE.Vector3(px, py, pz),
+        };
       }
     }
-
-    rebuildDirtyChunks(dirty);
-    return {
-      x: gridToWorldX(gx),
-      y: gridToWorldY(gy),
-      z: gridToWorldZ(gz),
-    };
+    return null;
   }
 
   /**
-   * Destroys non-bedrock stone in a tight smooth spherical radius (dynamite blast),
-   * scorches the surviving crater rim, and rebuilds only touched chunks.
+   * Carves a batch of voxels (e.g. from a small pickaxe cone), prunes any tiny floating specks,
+   * and rebuilds touched chunks once.
    */
-  function carveSphere(wx, wy, wz, radius = 1.85) {
-    const minX = Math.max(2, Math.floor(worldToGridX(wx - radius - 1.4)));
-    const maxX = Math.min(SIZE_X - 3, Math.ceil(worldToGridX(wx + radius + 1.4)));
-    const minY = Math.max(2, Math.floor(worldToGridY(wy - radius - 1.4)));
-    const maxY = Math.min(SIZE_Y - 3, Math.ceil(worldToGridY(wy + radius + 1.4)));
-    const minZ = Math.max(2, Math.floor(worldToGridZ(wz - radius - 1.4)));
-    const maxZ = Math.min(SIZE_Z - 3, Math.ceil(worldToGridZ(wz + radius + 1.4)));
+  function mineVoxels(cells) {
+    if (!Array.isArray(cells) || cells.length === 0) return [];
+
+    const dirty = new Set();
+    const brokenPositions = [];
+    let minX = SIZE_X, maxX = 0, minY = SIZE_Y, maxY = 0, minZ = SIZE_Z, maxZ = 0;
+
+    for (const [gx, gy, gz] of cells) {
+      if (!inInterior(gx, gy, gz)) continue;
+      const i = idx(gx, gy, gz);
+      if (density[i] <= 0) continue;
+
+      density[i] = -0.82;
+      markChunksAround(dirty, gx, gz);
+      brokenPositions.push({
+        x: gridToWorldX(gx),
+        y: gridToWorldY(gy),
+        z: gridToWorldZ(gz),
+      });
+
+      if (gx < minX) minX = gx;
+      if (gx > maxX) maxX = gx;
+      if (gy < minY) minY = gy;
+      if (gy > maxY) maxY = gy;
+      if (gz < minZ) minZ = gz;
+      if (gz > maxZ) maxZ = gz;
+    }
+
+    if (brokenPositions.length === 0) return [];
+
+    // Dissolve any tiny isolated hanging specks created by mining
+    pruneTinyFloaters(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty);
+    rebuildDirtyChunks(dirty);
+    return brokenPositions;
+  }
+
+  /**
+   * Carves a smooth spherical blast crater (Fireball: +50% radius = ~2.78m),
+   * scorches the crater rim, dissolves tiny floating specks, and rebuilds touched chunks.
+   */
+  function carveSphere(wx, wy, wz, radius = 2.78) {
+    const minX = Math.max(2, Math.floor(worldToGridX(wx - radius - 1.5)));
+    const maxX = Math.min(SIZE_X - 3, Math.ceil(worldToGridX(wx + radius + 1.5)));
+    const minY = Math.max(2, Math.floor(worldToGridY(wy - radius - 1.5)));
+    const maxY = Math.min(SIZE_Y - 3, Math.ceil(worldToGridY(wy + radius + 1.5)));
+    const minZ = Math.max(2, Math.floor(worldToGridZ(wz - radius - 1.5)));
+    const maxZ = Math.min(SIZE_Z - 3, Math.ceil(worldToGridZ(wz + radius + 1.5)));
 
     const dirty = new Set();
     const destroyedPositions = [];
-    const scorchRadius = radius + 1.25;
+    const scorchRadius = radius + 1.45;
 
     for (let y = minY; y <= maxY; y++) {
       const cy = gridToWorldY(y);
@@ -601,9 +719,8 @@ export function generateCave(seedString) {
           const dist = Math.hypot(cx - wx, cy - wy, cz - wz);
           const i = idx(x, y, z);
 
-          if (dist < radius + 0.55) {
-            // Smooth spherical signed field: negative inside blast sphere, positive outside
-            const blastVal = Math.max(-1.0, Math.min(1.0, (dist - radius) * 1.35));
+          if (dist < radius + 0.6) {
+            const blastVal = Math.max(-1.0, Math.min(1.0, (dist - radius) * 1.3));
             const wasSolid = density[i] > 0;
             if (blastVal < density[i]) {
               density[i] = blastVal;
@@ -615,7 +732,9 @@ export function generateCave(seedString) {
           }
 
           if (dist <= scorchRadius && density[i] > -0.25) {
-            const intensity = Math.round(Math.max(0, 1 - Math.max(0, dist - radius * 0.7) / (scorchRadius - radius * 0.7)) * 220);
+            const intensity = Math.round(
+              Math.max(0, 1 - Math.max(0, dist - radius * 0.72) / (scorchRadius - radius * 0.72)) * 225
+            );
             if (intensity > scorch[i]) {
               scorch[i] = Math.min(235, intensity);
               markChunksAround(dirty, x, z);
@@ -625,7 +744,6 @@ export function generateCave(seedString) {
       }
     }
 
-    // Scorch bedrock floor if blast is close to the bottom without destroying bedrock
     if (wy - scorchRadius <= gridToWorldY(2)) {
       for (let z = minZ; z <= maxZ; z++) {
         const cz = gridToWorldZ(z);
@@ -634,7 +752,7 @@ export function generateCave(seedString) {
           const dist = Math.hypot(cx - wx, gridToWorldY(1) - wy, cz - wz);
           if (dist <= scorchRadius) {
             const i = idx(x, 1, z);
-            const intensity = Math.round((1 - dist / scorchRadius) * 200);
+            const intensity = Math.round((1 - dist / scorchRadius) * 205);
             if (intensity > scorch[i]) {
               scorch[i] = Math.min(225, intensity);
               markChunksAround(dirty, x, z);
@@ -644,63 +762,25 @@ export function generateCave(seedString) {
       }
     }
 
+    pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
     rebuildDirtyChunks(dirty);
     return destroyedPositions;
   }
 
   /**
-   * Raycasts through the smooth density field to find the exact rock voxel aimed at by the pickaxe.
-   */
-  function raycastMineTarget(origin, dir, maxDist = 3.2) {
-    const step = 0.08;
-    for (let t = 0.2; t <= maxDist; t += step) {
-      const px = origin.x + dir.x * t;
-      const py = origin.y + dir.y * t;
-      const pz = origin.z + dir.z * t;
-      if (sampleDensity(px, py, pz) > 0) {
-        // Nudge slightly into the surface to pick the primary solid grid node
-        const gx = Math.round(worldToGridX(px + dir.x * 0.22));
-        const gy = Math.round(worldToGridY(py + dir.y * 0.22));
-        const gz = Math.round(worldToGridZ(pz + dir.z * 0.22));
-
-        // Find the closest solid interior node around (gx, gy, gz)
-        let best = null;
-        let bestD = Infinity;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dz = -1; dz <= 1; dz++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              const cx = gx + dx, cy = gy + dy, cz = gz + dz;
-              if (!inInterior(cx, cy, cz)) continue;
-              if (density[idx(cx, cy, cz)] > 0) {
-                const d = Math.hypot(gridToWorldX(cx) - px, gridToWorldY(cy) - py, gridToWorldZ(cz) - pz);
-                if (d < bestD) {
-                  bestD = d;
-                  best = { gx: cx, gy: cy, gz: cz, hitPos: new THREE.Vector3(px, py, pz) };
-                }
-              }
-            }
-          }
-        }
-        return best;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Keeps any dynamic light source safely inside open air (prevents light clipping into terrain).
+   * Keeps any world PointLight strictly inside open air away from nearby stone faces.
    */
   const _lightNorm = new THREE.Vector3();
-  function pushPointOutOfTerrain(pos, clearance = 0.26) {
-    for (let iter = 0; iter < 4; iter++) {
+  function pushPointOutOfTerrain(pos, clearance = 0.34) {
+    for (let iter = 0; iter < 5; iter++) {
       sampleAirNormal(pos.x, pos.y, pos.z, _lightNorm);
-      const probeX = pos.x - _lightNorm.x * clearance;
-      const probeY = pos.y - _lightNorm.y * clearance;
-      const probeZ = pos.z - _lightNorm.z * clearance;
-      const d = sampleDensity(probeX, probeY, probeZ);
+      const d = sampleDensity(
+        pos.x - _lightNorm.x * clearance,
+        pos.y - _lightNorm.y * clearance,
+        pos.z - _lightNorm.z * clearance
+      );
       if (d > 0) {
-        const push = Math.min(0.28, d * 0.42 + 0.03);
-        pos.addScaledVector(_lightNorm, push);
+        pos.addScaledVector(_lightNorm, Math.min(0.28, d * 0.45 + 0.03));
       } else {
         break;
       }
@@ -708,13 +788,10 @@ export function generateCave(seedString) {
     return pos;
   }
 
-  /**
-   * Finds the exact floor height under (wx, wz) near startY so spawns land cleanly on the surface.
-   */
   function findFloorY(wx, wz, startY) {
-    for (let y = startY; y >= gridToWorldY(1); y -= 0.05) {
+    for (let y = startY; y >= gridToWorldY(1); y -= 0.04) {
       if (sampleDensity(wx, y, wz) > 0) {
-        return y + 0.05;
+        return y + 0.04;
       }
     }
     return gridToWorldY(spawnFloorY);
@@ -728,136 +805,150 @@ export function generateCave(seedString) {
     new THREE.Vector3(spawnBX, findFloorY(spawnBX, spawnZ, gridToWorldY(spawnFloorY + 2.5)), spawnZ),
   ];
 
-  // --- Smooth Capsule-vs-Density-Field Player Collision ---
+  // --- Smooth, Non-Jittering 65-Degree Slope Capsule Collision ---
   const _n = new THREE.Vector3();
-  const _sphereCenter = new THREE.Vector3();
+  const _sc = new THREE.Vector3();
 
   function resolvePlayerCapsule(pos, vel, wasGrounded) {
     let grounded = false;
+    let groundNormalY = 1.0;
 
-    // 3 spheres representing player feet, torso, and head
-    const spheres = [
-      { yOff: 0.36, r: 0.36 },
+    // 1. Resolve torso & head walls/ceilings first (purely horizontal/outward push on steep walls)
+    const upperSpheres = [
       { yOff: 0.90, r: 0.36 },
       { yOff: 1.36, r: 0.34 },
     ];
-
-    // 4 relaxation iterations keep curved walls, ramps, and narrow tunnels rock-solid
-    for (let iter = 0; iter < 4; iter++) {
-      for (const s of spheres) {
-        _sphereCenter.set(pos.x, pos.y + s.yOff, pos.z);
-        sampleAirNormal(_sphereCenter.x, _sphereCenter.y, _sphereCenter.z, _n);
-
-        // Check surface penetration at the point on the sphere closest to rock
-        const surfX = _sphereCenter.x - _n.x * s.r;
-        const surfY = _sphereCenter.y - _n.y * s.r;
-        const surfZ = _sphereCenter.z - _n.z * s.r;
-        const pen = sampleDensity(surfX, surfY, surfZ);
-
+    for (let iter = 0; iter < 3; iter++) {
+      for (const s of upperSpheres) {
+        _sc.set(pos.x, pos.y + s.yOff, pos.z);
+        sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
+        const pen = sampleDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r);
         if (pen > 0) {
-          // Convert density into conservative world-space push distance
-          const push = Math.min(0.24, pen * 0.55 + 0.008);
+          const push = Math.min(0.22, pen * 0.50 + 0.004);
           pos.addScaledVector(_n, push);
-
-          // Remove velocity heading into the surface
           const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
           if (vn < 0) {
-            if (_n.y > 0.62) {
-              // Walkable floor or smooth slope: zero downward velocity without sliding sideways
-              grounded = true;
-              if (vel.y < 0) vel.y = 0;
-            } else {
-              // Steep wall or ceiling: slide cleanly along surface tangent
-              vel.x -= _n.x * vn;
-              vel.y -= _n.y * vn;
-              vel.z -= _n.z * vn;
-            }
-          } else if (_n.y > 0.62) {
-            grounded = true;
+            vel.x -= _n.x * vn;
+            vel.y -= _n.y * vn;
+            vel.z -= _n.z * vn;
           }
         }
       }
     }
 
-    // Gentle ground-snap when walking down smooth ramps (prevents hopping while walking downhill)
-    if (!grounded && wasGrounded && vel.y <= 0.1) {
-      const probeY = pos.y - 0.14;
-      if (sampleDensity(pos.x, probeY, pos.z) > 0) {
-        sampleAirNormal(pos.x, probeY, pos.z, _n);
-        if (_n.y > 0.62) {
-          // Binary refine exact surface contact
-          let lo = probeY;
-          let hi = pos.y + 0.05;
-          for (let k = 0; k < 5; k++) {
+    // 2. Resolve foot sphere with strict 65-degree walkable vs slip separation!
+    // On walkable slopes (normal.y >= cos(65°) ≈ 0.4226), push VERTICALLY UP so the player
+    // NEVER slips sideways downhill or jitters on low/medium slopes!
+    const footR = 0.36;
+    for (let iter = 0; iter < 4; iter++) {
+      _sc.set(pos.x, pos.y + footR, pos.z);
+      sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
+      const pen = sampleDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR);
+
+      if (pen > 0) {
+        const push = Math.min(0.22, pen * 0.50 + 0.004);
+        if (_n.y >= WALKABLE_NORMAL_Y) {
+          // Walkable ground/slope (<= 65 deg): push strictly upward along +Y (zero downhill slip!)
+          pos.y += push / Math.max(0.45, _n.y);
+          grounded = true;
+          groundNormalY = _n.y;
+          if (vel.y < 0) vel.y = 0;
+        } else {
+          // Steep wall (> 65 deg): slide/slip freely along surface normal
+          pos.addScaledVector(_n, push);
+          const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
+          if (vn < 0) {
+            vel.x -= _n.x * vn;
+            vel.y -= _n.y * vn;
+            vel.z -= _n.z * vn;
+          }
+        }
+      } else {
+        break;
+      }
+    }
+
+    // 3. Smooth sphere-consistent ground-snap when standing or walking down walkable slopes (<= 65 deg)
+    if (!grounded && wasGrounded && vel.y <= 0.15) {
+      const maxSnap = 0.26;
+      const probeCenterY = pos.y + footR - maxSnap;
+      sampleAirNormal(pos.x, probeCenterY, pos.z, _n);
+      if (_n.y >= WALKABLE_NORMAL_Y) {
+        const footAt = (y) => sampleDensity(
+          pos.x - _n.x * footR,
+          y + footR - _n.y * footR,
+          pos.z - _n.z * footR
+        );
+        if (footAt(pos.y - maxSnap) > 0) {
+          let lo = pos.y - maxSnap;
+          let hi = pos.y + 0.01;
+          for (let k = 0; k < 6; k++) {
             const mid = (lo + hi) * 0.5;
-            if (sampleDensity(pos.x, mid, pos.z) > 0) lo = mid;
+            if (footAt(mid) > 0) lo = mid;
             else hi = mid;
           }
           pos.y = hi;
           vel.y = 0;
           grounded = true;
+          groundNormalY = _n.y;
         }
       }
     }
 
-    return grounded;
+    return { grounded, groundNormalY };
   }
 
   /**
-   * Steps a bouncing projectile (torch or dynamite) against the smooth density field.
-   * Supports low-roll torches (high ground damping + stop threshold) and bouncy dynamite.
+   * Steps a bouncing/settling torch against the smooth density field with very high friction
+   * and slope-sleep support (so torches never jitter on low slopes).
    */
   const _projNorm = new THREE.Vector3();
-  function stepProjectile(pos, vel, dt, {
-    radius = 0.18,
-    restitution = 0.25,
-    groundFriction = 10.0,
-    stopSpeed = 0.15,
-    gravity = 17.5,
-  } = {}) {
+  function stepTorchProjectile(pos, vel, dt) {
+    const radius = 0.24;
+    const gravity = 17.5;
+    const restitution = 0.05;
+    const groundFriction = 32.0;
+
     vel.y -= gravity * dt;
 
     const speed = vel.length();
     const steps = Math.max(1, Math.min(6, Math.ceil((speed * dt) / 0.18)));
     const subDt = dt / steps;
     let grounded = false;
+    let floorNormalY = 0;
 
     for (let s = 0; s < steps; s++) {
       pos.addScaledVector(vel, subDt);
 
-      // Resolve against smooth surface normal
       for (let iter = 0; iter < 3; iter++) {
         sampleAirNormal(pos.x, pos.y, pos.z, _projNorm);
-        const surfX = pos.x - _projNorm.x * radius;
-        const surfY = pos.y - _projNorm.y * radius;
-        const surfZ = pos.z - _projNorm.z * radius;
-        const pen = sampleDensity(surfX, surfY, surfZ);
+        const pen = sampleDensity(
+          pos.x - _projNorm.x * radius,
+          pos.y - _projNorm.y * radius,
+          pos.z - _projNorm.z * radius
+        );
 
         if (pen > 0) {
-          const push = Math.min(0.22, pen * 0.52 + 0.01);
-          pos.addScaledVector(_projNorm, push);
-
-          const vn = vel.x * _projNorm.x + vel.y * _projNorm.y + vel.z * _projNorm.z;
-          if (vn < 0) {
-            if (_projNorm.y > 0.6 && Math.abs(vn) < 1.6) {
-              // Settle onto floor instead of micro-bouncing
-              vel.x -= _projNorm.x * vn;
-              vel.y -= _projNorm.y * vn;
-              vel.z -= _projNorm.z * vn;
-              grounded = true;
-            } else {
-              // Reflect along surface normal
+          const push = Math.min(0.22, pen * 0.52 + 0.008);
+          if (_projNorm.y >= 0.52) {
+            // Settle upward on low/medium slopes without slipping sideways
+            pos.y += push / _projNorm.y;
+            grounded = true;
+            floorNormalY = Math.max(floorNormalY, _projNorm.y);
+            if (vel.y < 0) {
+              vel.y = Math.abs(vel.y) < 2.2 ? 0 : -vel.y * restitution;
+            }
+            const drag = Math.exp(-groundFriction * subDt);
+            vel.x *= drag;
+            vel.z *= drag;
+          } else {
+            pos.addScaledVector(_projNorm, push);
+            const vn = vel.x * _projNorm.x + vel.y * _projNorm.y + vel.z * _projNorm.z;
+            if (vn < 0) {
               vel.x -= (1 + restitution) * vn * _projNorm.x;
               vel.y -= (1 + restitution) * vn * _projNorm.y;
               vel.z -= (1 + restitution) * vn * _projNorm.z;
             }
-          }
-
-          if (_projNorm.y > 0.6) {
-            grounded = true;
-            const drag = Math.exp(-groundFriction * subDt);
-            vel.x *= drag;
-            vel.z *= drag;
           }
         } else {
           break;
@@ -865,30 +956,48 @@ export function generateCave(seedString) {
       }
     }
 
-    // Crisp stop threshold so torches don't creep or roll endlessly down mild slopes
-    if (grounded) {
-      const hSpeed = Math.hypot(vel.x, vel.z);
-      if (hSpeed < stopSpeed) {
-        vel.x = 0;
-        vel.z = 0;
-      }
-      if (Math.abs(vel.y) < 0.25) vel.y = 0;
+    const hSpeed = Math.hypot(vel.x, vel.z);
+    const shouldSleep = grounded && floorNormalY >= 0.52 && hSpeed < 0.45 && Math.abs(vel.y) < 0.35;
+    if (shouldSleep) {
+      vel.set(0, 0, 0);
     }
 
-    return grounded;
+    return { grounded, shouldSleep };
+  }
+
+  /**
+   * Steps a heavy gravity-drop fireball and returns true the instant it contacts terrain.
+   */
+  function stepFireballProjectile(pos, vel, dt, gravity = 22.0, radius = 0.22) {
+    vel.y -= gravity * dt;
+    const speed = vel.length();
+    const steps = Math.max(1, Math.min(8, Math.ceil((speed * dt) / 0.16)));
+    const subDt = dt / steps;
+
+    for (let s = 0; s < steps; s++) {
+      pos.addScaledVector(vel, subDt);
+      if (sampleDensity(pos.x, pos.y, pos.z) > -0.05) {
+        // Pull back slightly to the surface contact point for a crisp blast center
+        sampleAirNormal(pos.x, pos.y, pos.z, _projNorm);
+        pos.addScaledVector(_projNorm, radius * 0.35);
+        return true; // impacted!
+      }
+    }
+    return false;
   }
 
   return {
     mesh: group,
     spawnPoints,
-    mineVoxel,
+    raycastMineCone,
+    mineVoxels,
     carveSphere,
-    raycastMineTarget,
     sampleDensity,
     sampleAirNormal,
     pushPointOutOfTerrain,
     resolvePlayerCapsule,
-    stepProjectile,
+    stepTorchProjectile,
+    stepFireballProjectile,
     dispose() {
       for (const m of chunkMeshes) {
         if (m) m.geometry.dispose();

@@ -9,11 +9,11 @@ A minimal browser-based first-person co-op cave exploration prototype.
 - **Dark atmosphere** lit only by each player's flickering held torch
 
 ## Controls
-- `W` `A` `S` `D` / Arrow keys — Move (fluid inertia)
+- `W` `A` `S` `D` / Arrow keys — Move (floaty inertia, walkable up to 65° slopes)
 - `Space` — Single jump
 - `Mouse` — Look around (click canvas to lock pointer)
-- `1` / `2` / `3` / `Q` / `Scroll` — Switch between Torch, Dynamite, and Pickaxe
-- `Left Click` — Throw Torch/Dynamite or swing Pickaxe (breaks 1 voxel)
+- `1` / `2` / `3` / `Q` / `Scroll` — Switch between Torch, Fire Staff, and Pickaxe
+- `Left Click` — Throw Torch, cast heavy Fireball (explodes on contact), or hold to cone-mine with Pickaxe
 - `E` / `Right Click` — Pick up a dropped Torch
 - `Esc` — Release cursor
 

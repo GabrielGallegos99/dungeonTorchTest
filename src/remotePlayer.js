@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createTorch, createDynamite, createPickaxe } from './torch.js';
+import { createTorch, createFireStaff, createPickaxe } from './torch.js';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -9,7 +9,7 @@ function lerpAngle(current, target, alpha) {
 
 /**
  * Barebones low-poly co-op partner model syncing 3D movement, jumping,
- * held item (Torch / Dynamite / Pickaxe / Empty), and pickaxe swing animation.
+ * held item (Torch / Fire Staff / Pickaxe / Empty), and swing/cast animation.
  */
 export function createRemotePlayer() {
   const root = new THREE.Group();
@@ -63,16 +63,14 @@ export function createRemotePlayer() {
   const torch = createTorch({ isLocal: false });
   torch.group.position.set(0.02, -0.04, -0.35);
   torch.group.rotation.set(0.2, 0, 0);
-  // Keep remote torch light pulled slightly inward so standing near walls doesn't clip light
-  torch.light.position.set(-0.08, 0.36, 0.12);
   armPivot.add(torch.group);
 
-  const dynamite = createDynamite({ isLocal: false });
-  dynamite.group.position.set(0.02, -0.06, -0.34);
-  dynamite.group.rotation.set(0.28, 0, 0);
-  dynamite.group.visible = false;
-  dynamite.light.visible = false;
-  armPivot.add(dynamite.group);
+  const staff = createFireStaff({ isLocal: false });
+  staff.group.position.set(0.02, -0.04, -0.36);
+  staff.group.rotation.set(0.24, 0, 0);
+  staff.group.visible = false;
+  staff.light.visible = false;
+  armPivot.add(staff.group);
 
   const pickaxe = createPickaxe();
   pickaxe.group.position.set(0.02, -0.04, -0.36);
@@ -94,12 +92,12 @@ export function createRemotePlayer() {
   function setHeldItem(code) {
     heldItem = code || 't';
     const isTorch = heldItem === 't';
-    const isDyn = heldItem === 'd';
+    const isStaff = heldItem === 'f';
     const isPick = heldItem === 'p';
     torch.group.visible = isTorch;
     torch.light.visible = isTorch;
-    dynamite.group.visible = isDyn;
-    dynamite.light.visible = isDyn;
+    staff.group.visible = isStaff;
+    staff.light.visible = isStaff;
     pickaxe.group.visible = isPick;
   }
 
@@ -135,11 +133,11 @@ export function createRemotePlayer() {
     root.rotation.y = lerpAngle(root.rotation.y, targetYaw, smooth);
     headPivot.rotation.x += (targetPitch * 0.7 - headPivot.rotation.x) * smooth;
 
-    if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.6);
-    armPivot.rotation.x = -Math.sin(swingAnim * Math.PI) * 1.1;
+    if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.8);
+    armPivot.rotation.x = -Math.sin(swingAnim * Math.PI) * 1.05;
 
     if (targetSpeed > 0.25) {
-      walkCycle += dt * (7.5 + targetSpeed * 0.5);
+      walkCycle += dt * (7.2 + targetSpeed * 0.5);
       const swing = Math.sin(walkCycle) * 0.42;
       leftLeg.rotation.x = swing;
       rightLeg.rotation.x = -swing;
@@ -151,7 +149,7 @@ export function createRemotePlayer() {
     }
 
     if (torch.group.visible) torch.update(elapsed);
-    if (dynamite.group.visible) dynamite.update(elapsed, 0.15);
+    if (staff.group.visible) staff.update(elapsed);
   }
 
   return {

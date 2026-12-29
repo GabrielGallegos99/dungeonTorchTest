@@ -1,15 +1,11 @@
 import * as THREE from 'three';
 
 /**
- * Barebones low-poly semi-voxel torch with a warm flickering PointLight
- * and tiny rising ember voxels.
- * Note: For held & world torches, light position can be safely clamped in world-space
- * so it never clips inside terrain geometry.
+ * Barebones low-poly semi-voxel torch with warm flickering PointLight & rising embers.
  */
 export function createTorch({ isLocal = true, isWorld = false } = {}) {
   const group = new THREE.Group();
 
-  // Wooden handle
   const handleGeo = new THREE.BoxGeometry(0.065, 0.44, 0.065);
   const handleMat = new THREE.MeshStandardMaterial({
     color: 0x4b311e,
@@ -19,7 +15,6 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
   const handle = new THREE.Mesh(handleGeo, handleMat);
   group.add(handle);
 
-  // Iron band near top
   const collarGeo = new THREE.BoxGeometry(0.088, 0.06, 0.088);
   const collarMat = new THREE.MeshStandardMaterial({
     color: 0x2a2b30,
@@ -31,7 +26,6 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
   collar.position.y = 0.21;
   group.add(collar);
 
-  // Glowing low-poly flame
   const flameGeo = new THREE.OctahedronGeometry(0.075, 0);
   const flameMat = new THREE.MeshBasicMaterial({ color: 0xffb347 });
   const flame = new THREE.Mesh(flameGeo, flameMat);
@@ -39,14 +33,12 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
   flame.position.y = 0.31;
   group.add(flame);
 
-  // Bright core
   const coreGeo = new THREE.BoxGeometry(0.045, 0.065, 0.045);
   const coreMat = new THREE.MeshBasicMaterial({ color: 0xfff0b8 });
   const core = new THREE.Mesh(coreGeo, coreMat);
   core.position.y = 0.29;
   group.add(core);
 
-  // Tiny floating voxel embers
   const emberCount = 5;
   const emberGeo = new THREE.BoxGeometry(0.018, 0.018, 0.018);
   const emberMat = new THREE.MeshBasicMaterial({ color: 0xff9436 });
@@ -63,7 +55,6 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
     });
   }
 
-  // Warm flickering PointLight (pulled back from walls on held & remote torches to prevent clipping)
   const baseIntensity = isLocal ? 14 : (isWorld ? 13.5 : 12);
   const light = new THREE.PointLight(0xff8c38, baseIntensity, 16, 1.85);
   if (isLocal) {
@@ -124,119 +115,162 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
 }
 
 /**
- * Barebones low-poly stick of dynamite with a sizzling fuse and a MUCH smaller light radius
- * than the torch.
+ * Barebones low-poly Fire Staff with a cradled ember orb and a smaller light radius than the torch.
+ * Casts heavy gravity-drop fireballs that explode on contact.
  */
-export function createDynamite({ isLocal = true } = {}) {
+export function createFireStaff({ isLocal = true } = {}) {
   const group = new THREE.Group();
 
-  const stickGeo = new THREE.BoxGeometry(0.072, 0.30, 0.072);
-  const stickMat = new THREE.MeshStandardMaterial({
-    color: 0xa82820,
+  // Dark gnarled staff shaft
+  const shaftGeo = new THREE.BoxGeometry(0.052, 0.72, 0.052);
+  const shaftMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2419,
     flatShading: true,
-    roughness: 0.85,
+    roughness: 0.92,
   });
-  const stick = new THREE.Mesh(stickGeo, stickMat);
-  group.add(stick);
+  const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+  shaft.position.y = -0.06;
+  group.add(shaft);
 
-  const wrapGeo = new THREE.BoxGeometry(0.08, 0.032, 0.08);
-  const wrapMat = new THREE.MeshStandardMaterial({
-    color: 0x1d1d22,
+  // Iron crown & 3 prongs holding the ember orb
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0x31343d,
     flatShading: true,
-    roughness: 0.9,
+    roughness: 0.55,
+    metalness: 0.55,
   });
-  const wrapTop = new THREE.Mesh(wrapGeo, wrapMat);
-  wrapTop.position.y = 0.08;
-  group.add(wrapTop);
 
-  const wrapBot = new THREE.Mesh(wrapGeo, wrapMat);
-  wrapBot.position.y = -0.08;
-  group.add(wrapBot);
+  const ringGeo = new THREE.BoxGeometry(0.095, 0.05, 0.095);
+  const ring = new THREE.Mesh(ringGeo, metalMat);
+  ring.position.y = 0.29;
+  group.add(ring);
 
-  const fuseGeo = new THREE.BoxGeometry(0.018, 0.11, 0.018);
-  const fuseMat = new THREE.MeshStandardMaterial({
-    color: 0xbda98a,
-    flatShading: true,
-    roughness: 0.95,
-  });
-  const fuse = new THREE.Mesh(fuseGeo, fuseMat);
-  fuse.position.set(0.01, 0.19, 0);
-  fuse.rotation.z = -0.25;
-  group.add(fuse);
-
-  const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
-  const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
-  const spark = new THREE.Mesh(sparkGeo, sparkMat);
-  spark.position.set(0.025, 0.245, 0);
-  group.add(spark);
-
-  const miniSparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.014);
-  const miniSparkMat = new THREE.MeshBasicMaterial({ color: 0xff7a29 });
-  const sparks = [];
+  const prongGeo = new THREE.BoxGeometry(0.024, 0.14, 0.024);
   for (let i = 0; i < 3; i++) {
-    const m = new THREE.Mesh(miniSparkGeo, miniSparkMat);
-    group.add(m);
-    sparks.push({ mesh: m, phase: i * 2.1 });
+    const angle = (i / 3) * Math.PI * 2;
+    const prong = new THREE.Mesh(prongGeo, metalMat);
+    prong.position.set(Math.cos(angle) * 0.055, 0.36, Math.sin(angle) * 0.055);
+    prong.rotation.z = -Math.cos(angle) * 0.24;
+    prong.rotation.x = Math.sin(angle) * 0.24;
+    group.add(prong);
   }
 
-  const baseIntensity = isLocal ? 2.6 : 2.2;
-  const light = new THREE.PointLight(0xff6b26, baseIntensity, 5.2, 2.0);
+  // Hovering low-poly ember orb
+  const orbGeo = new THREE.OctahedronGeometry(0.065, 0);
+  const orbMat = new THREE.MeshBasicMaterial({ color: 0xff6e24 });
+  const orb = new THREE.Mesh(orbGeo, orbMat);
+  orb.position.y = 0.39;
+  group.add(orb);
+
+  const innerGeo = new THREE.OctahedronGeometry(0.036, 0);
+  const innerMat = new THREE.MeshBasicMaterial({ color: 0xffe094 });
+  const inner = new THREE.Mesh(innerGeo, innerMat);
+  inner.position.y = 0.39;
+  group.add(inner);
+
+  // Smaller, dimmer light radius compared to the torch (distance 6.0 vs 16.0)
+  const baseIntensity = isLocal ? 3.2 : 2.6;
+  const light = new THREE.PointLight(0xff5e1f, baseIntensity, 6.0, 2.0);
   if (isLocal) {
-    light.position.set(-0.14, 0.24, 0.28);
+    light.position.set(-0.14, 0.32, 0.30);
   } else {
-    light.position.set(0.03, 0.28, 0);
+    light.position.set(-0.08, 0.40, 0.14);
   }
   group.add(light);
 
   const offset = Math.random() * 100;
 
-  function update(elapsed, urgency = 0) {
+  function update(elapsed) {
     const t = elapsed + offset;
-    const speed = 1 + urgency * 2.2;
-    const flicker =
-      Math.sin(t * 21 * speed) * 0.22
-      + Math.sin(t * 43 * speed) * 0.14;
+    const pulse = Math.sin(t * 6.5) * 0.12 + Math.sin(t * 15.2) * 0.06;
+    light.intensity = baseIntensity * (1 + pulse);
 
-    const pulseBoost = 1 + urgency * 0.65;
-    light.intensity = Math.max(0.4, baseIntensity * pulseBoost * (1 + flicker));
-    spark.scale.setScalar((0.85 + urgency * 0.5) * (1 + flicker * 0.5));
-    spark.rotation.y = t * 8;
-    spark.rotation.x = t * 6;
+    orb.rotation.y = t * 1.9;
+    orb.rotation.x = t * 1.1;
+    orb.position.y = 0.39 + Math.sin(t * 3.5) * 0.012;
+    orb.scale.setScalar(1 + pulse * 0.5);
 
-    const fuseScale = Math.max(0.25, 1 - urgency * 0.72);
-    fuse.scale.y = fuseScale;
-    fuse.position.y = 0.15 + 0.045 * fuseScale;
-    spark.position.set(0.01 + 0.015 * fuseScale, 0.16 + 0.088 * fuseScale, 0);
-
-    for (const s of sparks) {
-      const c = ((t * (2.6 + urgency * 2) + s.phase) % 1 + 1) % 1;
-      s.mesh.position.set(
-        spark.position.x + Math.cos(s.phase * 3 + t * 5) * c * 0.09,
-        spark.position.y + c * 0.08 - c * c * 0.11,
-        spark.position.z + Math.sin(s.phase * 2 + t * 5) * c * 0.09
-      );
-      s.mesh.scale.setScalar(1 - c);
-    }
+    inner.rotation.y = -t * 2.8;
+    inner.position.y = orb.position.y;
   }
 
   function dispose() {
-    stickGeo.dispose();
-    stickMat.dispose();
-    wrapGeo.dispose();
-    wrapMat.dispose();
-    fuseGeo.dispose();
-    fuseMat.dispose();
-    sparkGeo.dispose();
-    sparkMat.dispose();
-    miniSparkGeo.dispose();
-    miniSparkMat.dispose();
+    shaftGeo.dispose();
+    shaftMat.dispose();
+    ringGeo.dispose();
+    prongGeo.dispose();
+    metalMat.dispose();
+    orbGeo.dispose();
+    orbMat.dispose();
+    innerGeo.dispose();
+    innerMat.dispose();
   }
 
   return { group, light, update, dispose };
 }
 
 /**
- * Barebones low-poly pickaxe for breaking a single voxel per hit.
+ * Heavy glowing low-poly Fireball projectile cast from the Fire Staff.
+ */
+export function createFireball() {
+  const group = new THREE.Group();
+
+  const outerGeo = new THREE.OctahedronGeometry(0.20, 0);
+  const outerMat = new THREE.MeshBasicMaterial({ color: 0xff5a18 });
+  const outer = new THREE.Mesh(outerGeo, outerMat);
+  group.add(outer);
+
+  const coreGeo = new THREE.OctahedronGeometry(0.12, 0);
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffe28a });
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  group.add(core);
+
+  // Orbiting hot cinder flakes
+  const flakeGeo = new THREE.BoxGeometry(0.055, 0.055, 0.055);
+  const flakeMat = new THREE.MeshBasicMaterial({ color: 0xff8c2b });
+  const flakes = [];
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.Mesh(flakeGeo, flakeMat);
+    group.add(m);
+    flakes.push({ mesh: m, angle: (i / 4) * Math.PI * 2 });
+  }
+
+  // Bright warm flight light so lobbing a fireball illuminates dark caverns as it arcs
+  const light = new THREE.PointLight(0xff6b20, 14, 14, 1.7);
+  group.add(light);
+
+  function update(elapsed) {
+    outer.rotation.x = elapsed * 6.5;
+    outer.rotation.y = elapsed * 5.2;
+    core.rotation.z = -elapsed * 8.0;
+    const s = 1 + Math.sin(elapsed * 24) * 0.09;
+    outer.scale.setScalar(s);
+
+    for (const f of flakes) {
+      const a = f.angle + elapsed * 7.5;
+      f.mesh.position.set(
+        Math.cos(a) * 0.24,
+        Math.sin(a * 1.3) * 0.16,
+        Math.sin(a) * 0.24
+      );
+      f.mesh.rotation.y = a;
+    }
+  }
+
+  function dispose() {
+    outerGeo.dispose();
+    outerMat.dispose();
+    coreGeo.dispose();
+    coreMat.dispose();
+    flakeGeo.dispose();
+    flakeMat.dispose();
+  }
+
+  return { group, light, update, dispose };
+}
+
+/**
+ * Barebones low-poly pickaxe for cone mining.
  */
 export function createPickaxe() {
   const group = new THREE.Group();
@@ -257,20 +291,17 @@ export function createPickaxe() {
     metalness: 0.55,
   });
 
-  // Center socket
   const hubGeo = new THREE.BoxGeometry(0.085, 0.085, 0.10);
   const hub = new THREE.Mesh(hubGeo, headMat);
   hub.position.y = 0.22;
   group.add(hub);
 
-  // Front angled pick spike (-Z forward in viewmodel)
   const spikeGeo = new THREE.ConeGeometry(0.044, 0.23, 4);
   const frontSpike = new THREE.Mesh(spikeGeo, headMat);
   frontSpike.position.set(0, 0.20, -0.15);
   frontSpike.rotation.x = -Math.PI * 0.58;
   group.add(frontSpike);
 
-  // Back angled counterbalance pick
   const backSpike = new THREE.Mesh(spikeGeo, headMat);
   backSpike.position.set(0, 0.20, 0.15);
   backSpike.rotation.x = Math.PI * 0.58;
@@ -288,9 +319,9 @@ export function createPickaxe() {
 }
 
 /**
- * Small burst of low-poly stone chips when a pickaxe breaks a single voxel.
+ * Burst of low-poly stone chips when pickaxe breaks voxels in its cone.
  */
-export function createHitChipsEffect(scene, x, y, z) {
+export function createHitChipsEffect(scene, x, y, z, count = 10) {
   const group = new THREE.Group();
   scene.add(group);
 
@@ -302,14 +333,14 @@ export function createHitChipsEffect(scene, x, y, z) {
   });
 
   const particles = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < count; i++) {
     const mesh = new THREE.Mesh(chipGeo, chipMat);
     mesh.position.set(
-      x + (Math.random() - 0.5) * 0.25,
-      y + (Math.random() - 0.5) * 0.25,
-      z + (Math.random() - 0.5) * 0.25
+      x + (Math.random() - 0.5) * 0.45,
+      y + (Math.random() - 0.5) * 0.45,
+      z + (Math.random() - 0.5) * 0.45
     );
-    const scale = 0.6 + Math.random() * 0.8;
+    const scale = 0.6 + Math.random() * 0.85;
     mesh.scale.setScalar(scale);
 
     const dir = new THREE.Vector3(
@@ -321,7 +352,7 @@ export function createHitChipsEffect(scene, x, y, z) {
     group.add(mesh);
     particles.push({
       mesh,
-      vel: dir.multiplyScalar(2.0 + Math.random() * 3.0),
+      vel: dir.multiplyScalar(2.0 + Math.random() * 3.2),
       rot: new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10),
       life: 0.45 + Math.random() * 0.35,
       baseScale: scale,
@@ -357,85 +388,85 @@ export function createHitChipsEffect(scene, x, y, z) {
 }
 
 /**
- * Barebones low-poly explosion flash + tumbling rock & ember voxel debris.
+ * Barebones low-poly explosion flash + tumbling rock & fire voxel debris (scaled for +50% fireball blast).
  */
 export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
   const group = new THREE.Group();
   scene.add(group);
 
-  const flashLight = new THREE.PointLight(0xff8e36, 36, 22, 1.6);
+  const flashLight = new THREE.PointLight(0xff7e28, 48, 28, 1.5);
   flashLight.position.set(x, y, z);
   group.add(flashLight);
 
-  const rockGeo = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+  const rockGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
   const rockMat = new THREE.MeshStandardMaterial({
     color: 0x3b3835,
     flatShading: true,
     roughness: 0.95,
   });
 
-  const fireGeo = new THREE.OctahedronGeometry(0.18, 0);
-  const fireMat = new THREE.MeshBasicMaterial({ color: 0xff8a2b });
+  const fireGeo = new THREE.OctahedronGeometry(0.24, 0);
+  const fireMat = new THREE.MeshBasicMaterial({ color: 0xff7b22 });
 
   const particles = [];
 
-  const rockCount = Math.min(16, Math.max(8, destroyedCoords.length));
+  const rockCount = Math.min(22, Math.max(10, destroyedCoords.length));
   for (let i = 0; i < rockCount; i++) {
     const src = destroyedCoords[i % Math.max(1, destroyedCoords.length)] || { x, y, z };
     const mesh = new THREE.Mesh(rockGeo, rockMat);
     mesh.position.set(
-      src.x + (Math.random() - 0.5) * 0.4,
-      src.y + (Math.random() - 0.5) * 0.4,
-      src.z + (Math.random() - 0.5) * 0.4
+      src.x + (Math.random() - 0.5) * 0.55,
+      src.y + (Math.random() - 0.5) * 0.55,
+      src.z + (Math.random() - 0.5) * 0.55
     );
-    const scale = 0.65 + Math.random() * 0.9;
+    const scale = 0.7 + Math.random() * 1.0;
     mesh.scale.setScalar(scale);
 
     const dir = new THREE.Vector3(
-      mesh.position.x - x + (Math.random() - 0.5) * 0.7,
-      Math.max(0.2, mesh.position.y - y + Math.random() * 0.9),
-      mesh.position.z - z + (Math.random() - 0.5) * 0.7
+      mesh.position.x - x + (Math.random() - 0.5) * 0.8,
+      Math.max(0.2, mesh.position.y - y + Math.random() * 1.0),
+      mesh.position.z - z + (Math.random() - 0.5) * 0.8
     ).normalize();
 
-    const speed = 3.2 + Math.random() * 5.2;
+    const speed = 3.8 + Math.random() * 5.8;
     group.add(mesh);
     particles.push({
       mesh,
       vel: dir.multiplyScalar(speed),
       rot: new THREE.Vector3(Math.random() * 8, Math.random() * 8, Math.random() * 8),
-      gravity: 16,
-      life: 0.9 + Math.random() * 0.6,
+      gravity: 15,
+      life: 0.95 + Math.random() * 0.65,
       baseScale: scale,
     });
   }
 
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 14; i++) {
     const mesh = new THREE.Mesh(fireGeo, fireMat);
     mesh.position.set(x, y, z);
     const dir = new THREE.Vector3(
       Math.random() - 0.5,
-      Math.random() - 0.3,
+      Math.random() - 0.25,
       Math.random() - 0.5
     ).normalize();
-    const scale = 0.8 + Math.random() * 1.1;
+    const scale = 0.9 + Math.random() * 1.3;
     group.add(mesh);
     particles.push({
       mesh,
-      vel: dir.multiplyScalar(2.4 + Math.random() * 3.8),
+      vel: dir.multiplyScalar(3.2 + Math.random() * 4.8),
       rot: new THREE.Vector3(4, 5, 3),
-      gravity: -2.0,
-      life: 0.32 + Math.random() * 0.22,
+      gravity: -2.4,
+      life: 0.36 + Math.random() * 0.26,
       baseScale: scale,
     });
   }
 
   let age = 0;
-  const maxAge = 1.6;
+  const maxAge = 1.65;
 
   function update(dt) {
     age += dt;
-    const flashT = Math.max(0, 1 - age / 0.36);
-    flashLight.intensity = 36 * flashT * flashT;
+    const flashT = Math.max(0, 1 - age / 0.42);
+    flashLight.intensity = 48 * flashT * flashT;
 
     for (const p of particles) {
       if (age >= p.life) {
