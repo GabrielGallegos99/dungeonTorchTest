@@ -24,7 +24,7 @@
   <!-- Minimal pickup prompt when near a dropped torch -->
   <div id="pickup-prompt" class="hidden">[E] Pick up Torch</div>
 
-  <!-- Minimal 2-slot item hotbar -->
+  <!-- Minimal 3-slot item hotbar -->
   <div id="hotbar" class="hidden">
     <div id="slot-torch" class="slot active">
       <span class="slot-key">1</span>
@@ -35,6 +35,11 @@
       <span class="slot-key">2</span>
       <span class="slot-name">Dynamite</span>
       <span class="slot-sub">2s Fuse</span>
+    </div>
+    <div id="slot-pickaxe" class="slot">
+      <span class="slot-key">3</span>
+      <span class="slot-name">Pickaxe</span>
+      <span class="slot-sub">Mine</span>
     </div>
   </div>
 
@@ -61,10 +66,10 @@
       <p class="controls-hint">
         <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;•&nbsp;
         <kbd>Space</kbd> Jump &nbsp;•&nbsp;
-        <kbd>Shift</kbd> Faster<br />
-        <kbd>1</kbd><kbd>2</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch Item &nbsp;•&nbsp;
-        <kbd>LMB</kbd> Throw &nbsp;•&nbsp;
-        <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch
+        <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch<br />
+        <kbd>LMB</kbd> Throw / Mine &nbsp;•&nbsp;
+        <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch &nbsp;•&nbsp;
+        <kbd>Esc</kbd> Cursor
       </p>
       <div class="button-row">
         <button id="btn-resume" class="primary-btn" type="button">Resume</button>

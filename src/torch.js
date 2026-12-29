@@ -2,7 +2,9 @@ import * as THREE from 'three';
 
 /**
  * Barebones low-poly semi-voxel torch with a warm flickering PointLight
- * and tiny rising ember voxels. Used for held viewmodel, remote player, and thrown torches.
+ * and tiny rising ember voxels.
+ * Note: For held & world torches, light position can be safely clamped in world-space
+ * so it never clips inside terrain geometry.
  */
 export function createTorch({ isLocal = true, isWorld = false } = {}) {
   const group = new THREE.Group();
@@ -61,12 +63,19 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
     });
   }
 
-  // Warm flickering PointLight
+  // Warm flickering PointLight (pulled back from walls on held & remote torches to prevent clipping)
   const baseIntensity = isLocal ? 14 : (isWorld ? 13.5 : 12);
   const light = new THREE.PointLight(0xff8c38, baseIntensity, 16, 1.85);
-  light.position.set(0, 0.36, 0);
+  if (isLocal) {
+    light.position.set(-0.18, 0.30, 0.34);
+  } else if (!isWorld) {
+    light.position.set(-0.08, 0.36, 0.14);
+  } else {
+    light.position.set(0, 0.38, 0);
+  }
   group.add(light);
 
+  const baseLightPos = light.position.clone();
   const offset = Math.random() * 100;
 
   function update(elapsed) {
@@ -77,8 +86,11 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
       + Math.sin(t * 29.7) * 0.025;
 
     light.intensity = baseIntensity * (1 + flicker);
-    light.position.x = Math.sin(t * 13.4) * 0.014;
-    light.position.z = Math.cos(t * 11.2) * 0.014;
+    light.position.set(
+      baseLightPos.x + Math.sin(t * 13.4) * 0.012,
+      baseLightPos.y,
+      baseLightPos.z + Math.cos(t * 11.2) * 0.012
+    );
 
     const scaleY = 1.28 + flicker * 1.4;
     flame.scale.set(0.78 - flicker * 0.3, scaleY, 0.78 - flicker * 0.3);
@@ -108,17 +120,16 @@ export function createTorch({ isLocal = true, isWorld = false } = {}) {
     emberMat.dispose();
   }
 
-  return { group, light, update, dispose };
+  return { group, light, flame, update, dispose };
 }
 
 /**
  * Barebones low-poly stick of dynamite with a sizzling fuse and a MUCH smaller light radius
- * than the torch (dimmer & tighter falloff).
+ * than the torch.
  */
 export function createDynamite({ isLocal = true } = {}) {
   const group = new THREE.Group();
 
-  // Red paper stick (low-poly octagonal-ish box)
   const stickGeo = new THREE.BoxGeometry(0.072, 0.30, 0.072);
   const stickMat = new THREE.MeshStandardMaterial({
     color: 0xa82820,
@@ -128,7 +139,6 @@ export function createDynamite({ isLocal = true } = {}) {
   const stick = new THREE.Mesh(stickGeo, stickMat);
   group.add(stick);
 
-  // Two dark tape wraps
   const wrapGeo = new THREE.BoxGeometry(0.08, 0.032, 0.08);
   const wrapMat = new THREE.MeshStandardMaterial({
     color: 0x1d1d22,
@@ -143,7 +153,6 @@ export function createDynamite({ isLocal = true } = {}) {
   wrapBot.position.y = -0.08;
   group.add(wrapBot);
 
-  // Short twisted fuse
   const fuseGeo = new THREE.BoxGeometry(0.018, 0.11, 0.018);
   const fuseMat = new THREE.MeshStandardMaterial({
     color: 0xbda98a,
@@ -155,14 +164,12 @@ export function createDynamite({ isLocal = true } = {}) {
   fuse.rotation.z = -0.25;
   group.add(fuse);
 
-  // Tiny sizzling fuse spark
   const sparkGeo = new THREE.OctahedronGeometry(0.032, 0);
   const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffc864 });
   const spark = new THREE.Mesh(sparkGeo, sparkMat);
   spark.position.set(0.025, 0.245, 0);
   group.add(spark);
 
-  // Tiny flying fuse sparks
   const miniSparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.014);
   const miniSparkMat = new THREE.MeshBasicMaterial({ color: 0xff7a29 });
   const sparks = [];
@@ -172,10 +179,13 @@ export function createDynamite({ isLocal = true } = {}) {
     sparks.push({ mesh: m, phase: i * 2.1 });
   }
 
-  // MUCH smaller light radius & lower intensity than the torch (distance 5.2 vs 16)
   const baseIntensity = isLocal ? 2.6 : 2.2;
   const light = new THREE.PointLight(0xff6b26, baseIntensity, 5.2, 2.0);
-  light.position.set(0.03, 0.26, 0);
+  if (isLocal) {
+    light.position.set(-0.14, 0.24, 0.28);
+  } else {
+    light.position.set(0.03, 0.28, 0);
+  }
   group.add(light);
 
   const offset = Math.random() * 100;
@@ -193,7 +203,6 @@ export function createDynamite({ isLocal = true } = {}) {
     spark.rotation.y = t * 8;
     spark.rotation.x = t * 6;
 
-    // Shorten fuse visibly when lit & thrown (urgency 0..1)
     const fuseScale = Math.max(0.25, 1 - urgency * 0.72);
     fuse.scale.y = fuseScale;
     fuse.position.y = 0.15 + 0.045 * fuseScale;
@@ -227,13 +236,133 @@ export function createDynamite({ isLocal = true } = {}) {
 }
 
 /**
+ * Barebones low-poly pickaxe for breaking a single voxel per hit.
+ */
+export function createPickaxe() {
+  const group = new THREE.Group();
+
+  const handleGeo = new THREE.BoxGeometry(0.048, 0.52, 0.048);
+  const handleMat = new THREE.MeshStandardMaterial({
+    color: 0x5c3c24,
+    flatShading: true,
+    roughness: 0.92,
+  });
+  const handle = new THREE.Mesh(handleGeo, handleMat);
+  group.add(handle);
+
+  const headMat = new THREE.MeshStandardMaterial({
+    color: 0x6a707c,
+    flatShading: true,
+    roughness: 0.55,
+    metalness: 0.55,
+  });
+
+  // Center socket
+  const hubGeo = new THREE.BoxGeometry(0.085, 0.085, 0.10);
+  const hub = new THREE.Mesh(hubGeo, headMat);
+  hub.position.y = 0.22;
+  group.add(hub);
+
+  // Front angled pick spike (-Z forward in viewmodel)
+  const spikeGeo = new THREE.ConeGeometry(0.044, 0.23, 4);
+  const frontSpike = new THREE.Mesh(spikeGeo, headMat);
+  frontSpike.position.set(0, 0.20, -0.15);
+  frontSpike.rotation.x = -Math.PI * 0.58;
+  group.add(frontSpike);
+
+  // Back angled counterbalance pick
+  const backSpike = new THREE.Mesh(spikeGeo, headMat);
+  backSpike.position.set(0, 0.20, 0.15);
+  backSpike.rotation.x = Math.PI * 0.58;
+  group.add(backSpike);
+
+  function dispose() {
+    handleGeo.dispose();
+    handleMat.dispose();
+    hubGeo.dispose();
+    spikeGeo.dispose();
+    headMat.dispose();
+  }
+
+  return { group, dispose };
+}
+
+/**
+ * Small burst of low-poly stone chips when a pickaxe breaks a single voxel.
+ */
+export function createHitChipsEffect(scene, x, y, z) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const chipGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+  const chipMat = new THREE.MeshStandardMaterial({
+    color: 0x4b4642,
+    flatShading: true,
+    roughness: 0.95,
+  });
+
+  const particles = [];
+  for (let i = 0; i < 8; i++) {
+    const mesh = new THREE.Mesh(chipGeo, chipMat);
+    mesh.position.set(
+      x + (Math.random() - 0.5) * 0.25,
+      y + (Math.random() - 0.5) * 0.25,
+      z + (Math.random() - 0.5) * 0.25
+    );
+    const scale = 0.6 + Math.random() * 0.8;
+    mesh.scale.setScalar(scale);
+
+    const dir = new THREE.Vector3(
+      Math.random() - 0.5,
+      0.3 + Math.random() * 0.9,
+      Math.random() - 0.5
+    ).normalize();
+
+    group.add(mesh);
+    particles.push({
+      mesh,
+      vel: dir.multiplyScalar(2.0 + Math.random() * 3.0),
+      rot: new THREE.Vector3(Math.random() * 10, Math.random() * 10, Math.random() * 10),
+      life: 0.45 + Math.random() * 0.35,
+      baseScale: scale,
+    });
+  }
+
+  let age = 0;
+  function update(dt) {
+    age += dt;
+    for (const p of particles) {
+      if (age >= p.life) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= 15 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += p.rot.x * dt;
+      p.mesh.rotation.y += p.rot.y * dt;
+      p.mesh.rotation.z += p.rot.z * dt;
+      p.mesh.scale.setScalar(p.baseScale * Math.max(0.05, 1 - age / p.life));
+    }
+
+    if (age >= 0.85) {
+      scene.remove(group);
+      chipGeo.dispose();
+      chipMat.dispose();
+      return false;
+    }
+    return true;
+  }
+
+  return { update };
+}
+
+/**
  * Barebones low-poly explosion flash + tumbling rock & ember voxel debris.
  */
 export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
   const group = new THREE.Group();
   scene.add(group);
 
-  // Brief bright warm flash light
   const flashLight = new THREE.PointLight(0xff8e36, 36, 22, 1.6);
   flashLight.position.set(x, y, z);
   group.add(flashLight);
@@ -250,7 +379,6 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
 
   const particles = [];
 
-  // Spawn tumbling stone chunks from destroyed voxel centers (capped for speed)
   const rockCount = Math.min(16, Math.max(8, destroyedCoords.length));
   for (let i = 0; i < rockCount; i++) {
     const src = destroyedCoords[i % Math.max(1, destroyedCoords.length)] || { x, y, z };
@@ -281,7 +409,6 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
     });
   }
 
-  // Spawn a quick burst of low-poly fire voxels
   for (let i = 0; i < 9; i++) {
     const mesh = new THREE.Mesh(fireGeo, fireMat);
     mesh.position.set(x, y, z);
@@ -296,7 +423,7 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
       mesh,
       vel: dir.multiplyScalar(2.4 + Math.random() * 3.8),
       rot: new THREE.Vector3(4, 5, 3),
-      gravity: -2.0, // Fire rises slightly
+      gravity: -2.0,
       life: 0.32 + Math.random() * 0.22,
       baseScale: scale,
     });
@@ -307,7 +434,6 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
 
   function update(dt) {
     age += dt;
-    // Rapid flash decay
     const flashT = Math.max(0, 1 - age / 0.36);
     flashLight.intensity = 36 * flashT * flashT;
 
@@ -331,7 +457,7 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
       rockMat.dispose();
       fireGeo.dispose();
       fireMat.dispose();
-      return false; // finished
+      return false;
     }
     return true;
   }

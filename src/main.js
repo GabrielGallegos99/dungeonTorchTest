@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { generateCave } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
-import { createTorch, createDynamite, createExplosionEffect } from './torch.js';
+import { createTorch, createDynamite, createExplosionEffect, createHitChipsEffect } from './torch.js';
 import { createRoomConnection, generateRoomCode } from './network.js';
 
 // --- DOM Elements ---
@@ -12,6 +12,7 @@ const pickupPrompt = document.getElementById('pickup-prompt');
 const hotbar = document.getElementById('hotbar');
 const slotTorch = document.getElementById('slot-torch');
 const slotDynamite = document.getElementById('slot-dynamite');
+const slotPickaxe = document.getElementById('slot-pickaxe');
 const slotTorchSub = document.getElementById('slot-torch-sub');
 
 const hud = document.getElementById('hud');
@@ -42,7 +43,7 @@ renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
-scene.fog = new THREE.FogExp2(0x030305, 0.115);
+scene.fog = new THREE.FogExp2(0x030305, 0.112);
 
 const camera = new THREE.PerspectiveCamera(
   72,
@@ -55,17 +56,22 @@ scene.add(camera);
 const ambient = new THREE.HemisphereLight(0x161924, 0x070709, 0.14);
 scene.add(ambient);
 
-// --- World Dynamic Entities (Thrown Torches, Lit Dynamite, Explosions) ---
+// --- World Dynamic Entities ---
 const DYNAMITE_FUSE_SECONDS = 2.0;
-const DYNAMITE_BLAST_RADIUS = 1.85; // Tight radius voxel destruction
+const DYNAMITE_BLAST_RADIUS = 1.85;
 const TORCH_PICKUP_RANGE = 2.6;
+const PICKAXE_REACH = 3.2;
 
-const droppedTorches = new Map(); // id -> { id, pos, vel, torch, grounded }
-const activeDynamites = new Map(); // id -> { id, ownerSelf, pos, vel, dyn, age }
-const activeExplosions = [];
+const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, grounded }
+const activeDynamites = new Map(); // id -> { id, ownerSelf, pos, vel, dyn, worldLight, age }
+const activeEffects = [];
 const appliedExplosionIds = new Set();
-const explosionHistory = []; // { eid, x, y, z, r } for late-join sync
+const explosionHistory = []; // { bid, x, y, z, r }
+const mineHistory = []; // { gx, gy, gz }
+const appliedMineKeys = new Set();
 let localEntitySeq = 0;
+
+const _tmpLightPos = new THREE.Vector3();
 
 function makeEntityId(prefix) {
   const uid = net ? net.selfId : 'local';
@@ -75,25 +81,34 @@ function makeEntityId(prefix) {
 function clearWorldEntities() {
   for (const t of droppedTorches.values()) {
     scene.remove(t.torch.group);
+    scene.remove(t.worldLight);
     t.torch.dispose();
   }
   droppedTorches.clear();
 
   for (const d of activeDynamites.values()) {
     scene.remove(d.dyn.group);
+    scene.remove(d.worldLight);
     d.dyn.dispose();
   }
   activeDynamites.clear();
 
   appliedExplosionIds.clear();
   explosionHistory.length = 0;
+  mineHistory.length = 0;
+  appliedMineKeys.clear();
 }
 
 function spawnDroppedTorch(id, pos, vel) {
   if (droppedTorches.has(id)) return;
   const torch = createTorch({ isLocal: false, isWorld: true });
+  // Detach the PointLight into world space so we can keep it strictly outside terrain surfaces!
+  const worldLight = torch.light;
+  torch.group.remove(worldLight);
+  scene.add(worldLight);
+
   torch.group.position.copy(pos);
-  torch.group.rotation.set(0.4, Math.random() * Math.PI * 2, 0.25);
+  torch.group.rotation.set(0.16, Math.random() * Math.PI * 2, 0.08);
   scene.add(torch.group);
 
   droppedTorches.set(id, {
@@ -101,6 +116,7 @@ function spawnDroppedTorch(id, pos, vel) {
     pos: pos.clone(),
     vel: vel.clone(),
     torch,
+    worldLight,
     grounded: false,
   });
 }
@@ -109,6 +125,7 @@ function removeDroppedTorch(id) {
   const item = droppedTorches.get(id);
   if (!item) return false;
   scene.remove(item.torch.group);
+  scene.remove(item.worldLight);
   item.torch.dispose();
   droppedTorches.delete(id);
   return true;
@@ -117,6 +134,10 @@ function removeDroppedTorch(id) {
 function spawnThrownDynamite(id, pos, vel, ownerSelf) {
   if (activeDynamites.has(id)) return;
   const dyn = createDynamite({ isLocal: false });
+  const worldLight = dyn.light;
+  dyn.group.remove(worldLight);
+  scene.add(worldLight);
+
   dyn.group.position.copy(pos);
   scene.add(dyn.group);
 
@@ -126,6 +147,7 @@ function spawnThrownDynamite(id, pos, vel, ownerSelf) {
     pos: pos.clone(),
     vel: vel.clone(),
     dyn,
+    worldLight,
     age: 0,
   });
 }
@@ -134,6 +156,7 @@ function removeDynamite(id) {
   const item = activeDynamites.get(id);
   if (!item) return;
   scene.remove(item.dyn.group);
+  scene.remove(item.worldLight);
   item.dyn.dispose();
   activeDynamites.delete(id);
 }
@@ -148,9 +171,29 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
   if (activeCave) {
     const destroyed = activeCave.carveSphere(x, y, z, radius);
     if (!silent) {
-      activeExplosions.push(createExplosionEffect(scene, x, y, z, destroyed));
+      activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
     }
   }
+}
+
+function applyMineVoxel(gx, gy, gz, hx, hy, hz, { silent = false } = {}) {
+  const key = `${gx},${gy},${gz}`;
+  if (appliedMineKeys.has(key)) return false;
+  if (!activeCave) return false;
+
+  const worldPos = activeCave.mineVoxel(gx, gy, gz);
+  if (!worldPos) return false;
+
+  appliedMineKeys.add(key);
+  mineHistory.push({ gx, gy, gz });
+
+  if (!silent) {
+    const cx = hx !== undefined ? hx : worldPos.x;
+    const cy = hy !== undefined ? hy : worldPos.y;
+    const cz = hz !== undefined ? hz : worldPos.z;
+    activeEffects.push(createHitChipsEffect(scene, cx, cy, cz));
+  }
+  return true;
 }
 
 function findNearestDroppedTorch() {
@@ -174,6 +217,7 @@ function updateHotbarUI({ hasTorch, selectedSlot }) {
   slotTorch.classList.toggle('active', selectedSlot === 'torch');
   slotTorch.classList.toggle('empty', !hasTorch);
   slotDynamite.classList.toggle('active', selectedSlot === 'dynamite');
+  slotPickaxe.classList.toggle('active', selectedSlot === 'pickaxe');
   slotTorchSub.textContent = hasTorch ? 'Bright' : 'Dropped';
 }
 
@@ -199,6 +243,22 @@ const localPlayer = createLocalPlayer(camera, canvas, {
       x: round3(origin.x), y: round3(origin.y), z: round3(origin.z),
       vx: round3(vel.x), vy: round3(vel.y), vz: round3(vel.z),
     });
+  },
+  onMineSwing(origin, dir) {
+    if (!activeCave) return;
+    const hit = activeCave.raycastMineTarget(origin, dir, PICKAXE_REACH);
+    if (hit) {
+      const { gx, gy, gz, hitPos } = hit;
+      if (applyMineVoxel(gx, gy, gz, hitPos.x, hitPos.y, hitPos.z)) {
+        net?.sendEvent({
+          kind: 'mine_voxel',
+          gx, gy, gz,
+          hx: round3(hitPos.x), hy: round3(hitPos.y), hz: round3(hitPos.z),
+        });
+      }
+    } else {
+      net?.sendEvent({ kind: 'pick_swing' });
+    }
   },
   onPickupRequest() {
     if (localPlayer.hasTorch()) return;
@@ -249,8 +309,7 @@ function buildCave(seedNum) {
 
 function sendWorldSnapshot() {
   if (!net || !inGame) return;
-  // Sync craters and dropped torches so late joiners see the exact same destructed cave
-  if (explosionHistory.length === 0 && droppedTorches.size === 0) return;
+  if (explosionHistory.length === 0 && mineHistory.length === 0 && droppedTorches.size === 0) return;
 
   const torches = [];
   for (const t of droppedTorches.values()) {
@@ -266,6 +325,7 @@ function sendWorldSnapshot() {
     kind: 'world_sync',
     seedNum: caveSeedNum,
     blasts: explosionHistory.slice(-40),
+    mines: mineHistory.slice(-120),
     torches,
   });
 }
@@ -290,10 +350,20 @@ function handleGameEvent(evt) {
     );
   } else if (evt.kind === 'dyn_explode') {
     triggerExplosion(evt.did, evt.x, evt.y, evt.z, evt.r || DYNAMITE_BLAST_RADIUS);
+  } else if (evt.kind === 'mine_voxel') {
+    remotePlayer.triggerSwing();
+    applyMineVoxel(evt.gx, evt.gy, evt.gz, evt.hx, evt.hy, evt.hz);
+  } else if (evt.kind === 'pick_swing') {
+    remotePlayer.triggerSwing();
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.blasts)) {
       for (const b of evt.blasts) {
         triggerExplosion(b.bid, b.x, b.y, b.z, b.r || DYNAMITE_BLAST_RADIUS, { silent: true });
+      }
+    }
+    if (Array.isArray(evt.mines)) {
+      for (const m of evt.mines) {
+        applyMineVoxel(m.gx, m.gy, m.gz, undefined, undefined, undefined, { silent: true });
       }
     }
     if (Array.isArray(evt.torches)) {
@@ -534,25 +604,43 @@ function animate() {
     localPlayer.update(dt, elapsed, activeCave);
     remotePlayer.update(dt, elapsed);
 
-    // Step dropped torches (fall if ground under them gets dynamited!)
+    // Step dropped torches: low bounce, high floor friction, and light strictly pushed out of terrain!
     for (const t of droppedTorches.values()) {
-      const grounded = activeCave.stepProjectile(t.pos, t.vel, dt, 0.14, 0.32);
+      const grounded = activeCave.stepProjectile(t.pos, t.vel, dt, {
+        radius: 0.24,
+        restitution: 0.08,
+        groundFriction: 20.0,
+        stopSpeed: 0.42,
+      });
+
       t.torch.group.position.copy(t.pos);
       if (!grounded) {
-        t.torch.group.rotation.x += dt * 4.5;
-        t.torch.group.rotation.z += dt * 2.5;
+        t.torch.group.rotation.x += dt * 3.8;
+        t.torch.group.rotation.z += dt * 1.8;
       } else {
-        // Settle at a slight resting angle so flame stays upright above the cave floor
-        t.torch.group.rotation.x += (0.38 - t.torch.group.rotation.x) * Math.min(1, dt * 8);
-        t.torch.group.rotation.z += (0.18 - t.torch.group.rotation.z) * Math.min(1, dt * 8);
+        // Plant mostly upright so the torch rests naturally where thrown
+        t.torch.group.rotation.x += (0.14 - t.torch.group.rotation.x) * Math.min(1, dt * 10);
+        t.torch.group.rotation.z += (0.06 - t.torch.group.rotation.z) * Math.min(1, dt * 10);
       }
+
       t.torch.update(elapsed);
+
+      // Keep world PointLight strictly inside open air above the flame (zero terrain clipping!)
+      _tmpLightPos.set(t.pos.x, t.pos.y + 0.42, t.pos.z);
+      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.34);
+      t.worldLight.position.copy(_tmpLightPos);
     }
 
-    // Step lit dynamite sticks (2-second fuse -> tight voxel blast)
+    // Step lit dynamite sticks (2s fuse)
     for (const d of Array.from(activeDynamites.values())) {
       d.age += dt;
-      const grounded = activeCave.stepProjectile(d.pos, d.vel, dt, 0.12, 0.42);
+      const grounded = activeCave.stepProjectile(d.pos, d.vel, dt, {
+        radius: 0.16,
+        restitution: 0.34,
+        groundFriction: 9.0,
+        stopSpeed: 0.22,
+      });
+
       d.dyn.group.position.copy(d.pos);
       if (!grounded) {
         d.dyn.group.rotation.x += dt * 7.5;
@@ -560,9 +648,13 @@ function animate() {
       } else {
         d.dyn.group.rotation.x += (Math.PI * 0.48 - d.dyn.group.rotation.x) * Math.min(1, dt * 10);
       }
+
       d.dyn.update(elapsed, Math.min(1, d.age / DYNAMITE_FUSE_SECONDS));
 
-      // Thrower authoritatively detonates at 2.0s; remote has a 2.6s safety fallback if packet dropped
+      _tmpLightPos.set(d.pos.x, d.pos.y + 0.24, d.pos.z);
+      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.28);
+      d.worldLight.position.copy(_tmpLightPos);
+
       const detonateThreshold = d.ownerSelf ? DYNAMITE_FUSE_SECONDS : DYNAMITE_FUSE_SECONDS + 0.6;
       if (d.age >= detonateThreshold) {
         const bx = round3(d.pos.x);
@@ -582,14 +674,23 @@ function animate() {
       }
     }
 
-    // Step active explosion debris/flash effects
-    for (let i = activeExplosions.length - 1; i >= 0; i--) {
-      if (!activeExplosions[i].update(dt)) {
-        activeExplosions.splice(i, 1);
+    // Step explosion & pickaxe chip effects
+    for (let i = activeEffects.length - 1; i >= 0; i--) {
+      if (!activeEffects[i].update(dt)) {
+        activeEffects.splice(i, 1);
       }
     }
 
-    // Show subtle "[E] Pick up Torch" prompt when near a dropped torch and hands lack a torch
+    // Subtle crosshair indicator when pickaxe is in range of a mineable voxel
+    if (localPlayer.isLocked() && localPlayer.getActiveItem() === 'pickaxe' && activeCave) {
+      const { origin, dir } = localPlayer.getAimRay();
+      const target = activeCave.raycastMineTarget(origin, dir, PICKAXE_REACH);
+      crosshair.classList.toggle('can-mine', Boolean(target));
+    } else {
+      crosshair.classList.remove('can-mine');
+    }
+
+    // Torch pickup prompt
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
       pickupPrompt.classList.remove('hidden');
     } else {
@@ -610,7 +711,7 @@ function animate() {
       net.sendHello(caveSeedNum);
     }
   } else {
-    camera.position.y = localPlayer.position.y + 1.52;
+    camera.position.y = localPlayer.position.y + 1.50;
     camera.rotation.order = 'YXZ';
     camera.rotation.y = elapsed * 0.12;
     camera.rotation.x = -0.05;

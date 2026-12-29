@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createTorch, createDynamite } from './torch.js';
+import { createTorch, createDynamite, createPickaxe } from './torch.js';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -8,9 +8,8 @@ function lerpAngle(current, target, alpha) {
 }
 
 /**
- * Barebones low-poly semi-voxel representation of the co-op partner.
- * Syncs full 3D movement (including vertical jumping/ledges) and dynamically shows
- * their held Torch (bright light), Dynamite (small dim light), or empty hand.
+ * Barebones low-poly co-op partner model syncing 3D movement, jumping,
+ * held item (Torch / Dynamite / Pickaxe / Empty), and pickaxe swing animation.
  */
 export function createRemotePlayer() {
   const root = new THREE.Group();
@@ -28,12 +27,10 @@ export function createRemotePlayer() {
     roughness: 0.88,
   });
 
-  // Simple blocky torso
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.92, 0.32), cloakMat);
   body.position.y = 0.86;
   root.add(body);
 
-  // Simple legs
   const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.42, 0.21), cloakMat);
   leftLeg.position.set(-0.14, 0.21, 0);
   root.add(leftLeg);
@@ -42,7 +39,6 @@ export function createRemotePlayer() {
   rightLeg.position.set(0.14, 0.21, 0);
   root.add(rightLeg);
 
-  // Head pivot
   const headPivot = new THREE.Group();
   headPivot.position.y = 1.50;
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), headMat);
@@ -56,7 +52,6 @@ export function createRemotePlayer() {
   headPivot.add(visor);
   root.add(headPivot);
 
-  // Right arm holding Torch OR Dynamite OR nothing
   const armPivot = new THREE.Group();
   armPivot.position.set(0.34, 1.20, -0.05);
 
@@ -68,6 +63,8 @@ export function createRemotePlayer() {
   const torch = createTorch({ isLocal: false });
   torch.group.position.set(0.02, -0.04, -0.35);
   torch.group.rotation.set(0.2, 0, 0);
+  // Keep remote torch light pulled slightly inward so standing near walls doesn't clip light
+  torch.light.position.set(-0.08, 0.36, 0.12);
   armPivot.add(torch.group);
 
   const dynamite = createDynamite({ isLocal: false });
@@ -77,25 +74,33 @@ export function createRemotePlayer() {
   dynamite.light.visible = false;
   armPivot.add(dynamite.group);
 
+  const pickaxe = createPickaxe();
+  pickaxe.group.position.set(0.02, -0.04, -0.36);
+  pickaxe.group.rotation.set(0.32, 0, 0);
+  pickaxe.group.visible = false;
+  armPivot.add(pickaxe.group);
+
   root.add(armPivot);
 
-  // Interpolation state
   const targetPos = new THREE.Vector3();
   let targetYaw = 0;
   let targetPitch = 0;
   let targetSpeed = 0;
-  let heldItem = 't'; // 't' | 'd' | 'n'
+  let heldItem = 't';
   let walkCycle = 0;
+  let swingAnim = 0;
   let hasInitialState = false;
 
   function setHeldItem(code) {
     heldItem = code || 't';
     const isTorch = heldItem === 't';
     const isDyn = heldItem === 'd';
+    const isPick = heldItem === 'p';
     torch.group.visible = isTorch;
     torch.light.visible = isTorch;
     dynamite.group.visible = isDyn;
     dynamite.light.visible = isDyn;
+    pickaxe.group.visible = isPick;
   }
 
   function applyNetworkState(state) {
@@ -113,6 +118,10 @@ export function createRemotePlayer() {
     root.visible = true;
   }
 
+  function triggerSwing() {
+    swingAnim = 1.0;
+  }
+
   function hide() {
     root.visible = false;
     hasInitialState = false;
@@ -126,8 +135,11 @@ export function createRemotePlayer() {
     root.rotation.y = lerpAngle(root.rotation.y, targetYaw, smooth);
     headPivot.rotation.x += (targetPitch * 0.7 - headPivot.rotation.x) * smooth;
 
+    if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.6);
+    armPivot.rotation.x = -Math.sin(swingAnim * Math.PI) * 1.1;
+
     if (targetSpeed > 0.25) {
-      walkCycle += dt * (targetSpeed > 4.6 ? 10.5 : 7.5);
+      walkCycle += dt * (7.5 + targetSpeed * 0.5);
       const swing = Math.sin(walkCycle) * 0.42;
       leftLeg.rotation.x = swing;
       rightLeg.rotation.x = -swing;
@@ -145,6 +157,7 @@ export function createRemotePlayer() {
   return {
     root,
     applyNetworkState,
+    triggerSwing,
     hide,
     update,
   };
