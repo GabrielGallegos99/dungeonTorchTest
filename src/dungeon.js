@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createTerrainMaterials } from './textures.js';
 
 /**
  * Deterministic string -> 32-bit unsigned integer hash (FNV-1a).
@@ -27,7 +28,7 @@ function createRng(seed) {
 }
 
 /**
- * Deterministic 3D integer hash in [-1, 1] for subtle low-poly facet variation.
+ * Deterministic 3D integer hash in [-1, 1].
  */
 function cellNoise(ix, iy, iz, salt) {
   let n = Math.imul(ix, 374761393)
@@ -39,7 +40,6 @@ function cellNoise(ix, iy, iz, salt) {
   return ((n >>> 0) / 4294967295) * 2 - 1;
 }
 
-// Consistent, finely incremented 3D grid for smooth connected triangular Surface Nets
 export const VX = 1.15;
 export const VY = 0.92;
 export const VZ = 1.15;
@@ -65,14 +65,6 @@ const MAT_MAX_HP = {
   [MAT_IRON]: 4,
 };
 
-// Distinct low-poly base RGB colors for each material
-const MAT_RGB = {
-  [MAT_BEDROCK]: [0.13, 0.13, 0.15],
-  [MAT_DIRT]:    [0.44, 0.30, 0.20], // Warm earthy brown
-  [MAT_STONE]:   [0.37, 0.38, 0.41], // Cool slate stone grey
-  [MAT_IRON]:    [0.52, 0.58, 0.68], // Cool metallic steel-blue iron
-};
-
 const CELL_EDGES = [
   [0, 1], [2, 3], [4, 5], [6, 7],
   [0, 2], [1, 3], [4, 6], [5, 7],
@@ -91,9 +83,9 @@ const CARDINAL_6 = [
 ];
 
 /**
- * Generates a connected, consistently-faceted triangular low-poly semi-voxel cave
- * with 3 destructible materials (Dirt 1-hit, Stone 2-hit, Iron 4-hit & fire-immune),
- * hit-damage darkening, 65-degree slope collision, cone pickaxe mining, and fireball blasts.
+ * Generates a connected, textured low-poly semi-voxel cave with 3 materials
+ * (Dirt with grass/grains, uniform Stone, mirror-shiny wavy light-blue/silver Iron),
+ * hit-value darkening, jitter-free 65-degree slope collision, cone mining, and fireball blasts.
  */
 export function generateCave(seedString) {
   const seed = hashString(seedString);
@@ -219,7 +211,6 @@ export function generateCave(seedString) {
               if (density[idx(x + dx, y + dy, z + dz)] > 0) solidNeighbors++;
             }
 
-            // Keep exposed Iron veins attached to walls intact; only remove completely floating 0-neighbor Iron
             const threshold = materialType[i] === MAT_IRON ? 0 : 1;
             if (solidNeighbors <= threshold) {
               toRemove.push([x, y, z, i]);
@@ -296,7 +287,7 @@ export function generateCave(seedString) {
     if (a !== b) carveSlopedTunnel(a, b);
   }
 
-  // 4. Gentle organic stone variation
+  // 4. Gentle organic variation
   for (let y = 2; y <= SIZE_Y - 3; y++) {
     for (let z = 2; z <= SIZE_Z - 3; z++) {
       for (let x = 2; x <= SIZE_X - 3; x++) {
@@ -310,10 +301,7 @@ export function generateCave(seedString) {
     }
   }
 
-  // 5. Assign Materials:
-  //    - Base terrain: Dirt (1-hit)
-  //    - ~Half of the cave: Stone (2-hit) along a warped organic divide passing near the center
-  //    - Patches of Iron (4-hit, immune to fire staff) scattered along walls/ledges/floors
+  // 5. Assign Materials: ~50% Dirt (base), ~50% Stone, plus patches of Iron
   const splitAngle = rng() * Math.PI * 2;
   const splitCos = Math.cos(splitAngle);
   const splitSin = Math.sin(splitAngle);
@@ -323,7 +311,6 @@ export function generateCave(seedString) {
       for (let x = 2; x <= SIZE_X - 3; x++) {
         const dx = x - centerX;
         const dz = z - centerZ;
-        // Organic curved boundary splitting the cave roughly 50/50 into Dirt & Stone
         const proj = dx * splitCos + dz * splitSin;
         const perp = -dx * splitSin + dz * splitCos;
         const warp = Math.sin(perp * 0.24 + seed * 0.01) * 3.2
@@ -335,7 +322,6 @@ export function generateCave(seedString) {
     }
   }
 
-  // Collect surface solid voxels (solid voxels adjacent to air) so Iron patches are visible & fun to discover!
   const surfaceSpots = [];
   const nearSpawnSpots = [];
   for (let y = 2; y <= SIZE_Y - 4; y++) {
@@ -380,13 +366,11 @@ export function generateCave(seedString) {
     }
   }
 
-  // Guarantee 2 iron patches right around the central spawn chamber for immediate playtesting
   for (let k = 0; k < 2 && nearSpawnSpots.length > 0; k++) {
     const pick = nearSpawnSpots[Math.floor(rng() * nearSpawnSpots.length)];
     paintIronPatch(pick[0], pick[1], pick[2], 1.7 + rng() * 0.7, 1.5 + rng() * 0.6, 1.7 + rng() * 0.7);
   }
 
-  // Scatter 14 more organic Iron patches throughout the rest of the cave
   const patchCenters = [];
   for (let attempt = 0; attempt < 90 && patchCenters.length < 14 && surfaceSpots.length > 0; attempt++) {
     const pick = surfaceSpots[Math.floor(rng() * surfaceSpots.length)];
@@ -397,7 +381,7 @@ export function generateCave(seedString) {
     paintIronPatch(pick[0], pick[1], pick[2], 1.6 + rng() * 1.1, 1.4 + rng() * 0.9, 1.6 + rng() * 1.1);
   }
 
-  // 6. Enforce indestructible outer bedrock shell & clean initial floaters
+  // 6. Indestructible outer bedrock shell & clean initial floaters
   for (let y = 0; y < SIZE_Y; y++) {
     for (let z = 0; z < SIZE_Z; z++) {
       for (let x = 0; x < SIZE_X; x++) {
@@ -463,20 +447,14 @@ export function generateCave(seedString) {
     return out;
   }
 
-  // --- Chunked Clamped Surface Nets Mesher ---
+  // --- Chunked Per-Material Surface Nets Mesher (with seamless box-projected UVs) ---
   const group = new THREE.Group();
   group.name = 'CaveSurfaceNetsGroup';
 
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    flatShading: true,
-    roughness: 0.90,
-    metalness: 0.08,
-  });
-
+  const terrainMaterials = createTerrainMaterials();
   const chunksX = Math.ceil((SIZE_X - 1) / CHUNK_SIZE);
   const chunksZ = Math.ceil((SIZE_Z - 1) / CHUNK_SIZE);
-  const chunkMeshes = new Array(chunksX * chunksZ).fill(null);
+  const chunkGroups = new Array(chunksX * chunksZ).fill(null);
 
   function computeCellVertex(cx, cy, cz) {
     if (cx < 0 || cx >= SIZE_X - 1 || cy < 0 || cy >= SIZE_Y - 1 || cz < 0 || cz >= SIZE_Z - 1) {
@@ -543,13 +521,48 @@ export function generateCave(seedString) {
     return dx * dx + dy * dy + dz * dz;
   }
 
+  function pushTriangleWithUV(bucket, a, b, c, shade) {
+    // Compute triangle normal for distortion-free dominant-axis UV projection
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const anx = Math.abs(uy * vz - uz * vy);
+    const any = Math.abs(uz * vx - ux * vz);
+    const anz = Math.abs(ux * vy - uy * vx);
+
+    const uvScale = 0.42;
+    let au, av, bu, bv, cu, cv;
+    if (any >= anx && any >= anz) {
+      au = a[0] * uvScale; av = a[2] * uvScale;
+      bu = b[0] * uvScale; bv = b[2] * uvScale;
+      cu = c[0] * uvScale; cv = c[2] * uvScale;
+    } else if (anx >= anz) {
+      au = a[2] * uvScale; av = a[1] * uvScale;
+      bu = b[2] * uvScale; bv = b[1] * uvScale;
+      cu = c[2] * uvScale; cv = c[1] * uvScale;
+    } else {
+      au = a[0] * uvScale; av = a[1] * uvScale;
+      bu = b[0] * uvScale; bv = b[1] * uvScale;
+      cu = c[0] * uvScale; cv = c[1] * uvScale;
+    }
+
+    bucket.pos.push(...a, ...b, ...c);
+    bucket.uv.push(au, av, bu, bv, cu, cv);
+    bucket.col.push(shade, shade, shade, shade, shade, shade, shade, shade, shade);
+  }
+
+  function disposeChunkGroup(cGroup) {
+    if (!cGroup) return;
+    for (const child of cGroup.children) {
+      child.geometry.dispose();
+    }
+    group.remove(cGroup);
+  }
+
   function buildChunk(chunkX, chunkZ) {
     const chunkIdx = chunkZ * chunksX + chunkX;
-    const oldMesh = chunkMeshes[chunkIdx];
-    if (oldMesh) {
-      group.remove(oldMesh);
-      oldMesh.geometry.dispose();
-      chunkMeshes[chunkIdx] = null;
+    if (chunkGroups[chunkIdx]) {
+      disposeChunkGroup(chunkGroups[chunkIdx]);
+      chunkGroups[chunkIdx] = null;
     }
 
     const xStart = Math.max(1, chunkX * CHUNK_SIZE);
@@ -573,20 +586,24 @@ export function generateCave(seedString) {
       return v;
     }
 
-    const positions = [];
-    const colors = [];
+    // 4 material buckets per chunk (Bedrock, Dirt, Stone, Shiny Iron)
+    const buckets = [
+      { pos: [], uv: [], col: [] },
+      { pos: [], uv: [], col: [] },
+      { pos: [], uv: [], col: [] },
+      { pos: [], uv: [], col: [] },
+    ];
 
     function pushQuad(v0, v1, v2, v3, gx, gy, gz) {
       if (!v0 || !v1 || !v2 || !v3) return;
 
       const cellI = idx(gx, gy, gz);
       const mat = materialType[cellI];
-      const rgb = MAT_RGB[mat] || MAT_RGB[MAT_DIRT];
+      const bucket = buckets[mat] || buckets[MAT_DIRT];
       const maxHp = MAT_MAX_HP[mat] || 1;
       const curHp = hp[cellI];
 
-      // Visually represent remaining hit values by darkness:
-      // Undamaged = 1.0, Stone 1/2 = 0.46, Iron 3/4 = 0.74, Iron 2/4 = 0.50, Iron 1/4 = 0.28
+      // Hit-value darkening: undamaged = 1.0, Stone 1/2 = 0.54, Iron 3/4 = 0.74, 2/4 = 0.54, 1/4 = 0.34
       let damageMult = 1.0;
       if (mat !== MAT_BEDROCK && maxHp > 1 && curHp < maxHp) {
         const ratio = Math.max(0, curHp / maxHp);
@@ -595,32 +612,30 @@ export function generateCave(seedString) {
 
       const sVal = scorch[cellI] / 255;
       const charMult = 1 - sVal * 0.55;
-      const elevMult = 0.90 + (gy / SIZE_Y) * 0.22;
-      const noiseShift = cellNoise(gx, gy, gz, seed + 89) * 0.06;
 
-      const mult1 = Math.max(0.08, (elevMult + noiseShift + 0.03) * damageMult * charMult);
-      const mult2 = Math.max(0.08, (elevMult + noiseShift - 0.025) * damageMult * charMult);
-
-      const r1 = Math.min(1, rgb[0] * mult1);
-      const g1 = Math.min(1, rgb[1] * mult1);
-      const b1 = Math.min(1, rgb[2] * mult1);
-
-      const r2 = Math.min(1, rgb[0] * mult2);
-      const g2 = Math.min(1, rgb[1] * mult2);
-      const b2 = Math.min(1, rgb[2] * mult2);
+      // Keep Stone & Iron very clean/uniform in base value; Dirt gets subtle organic value range
+      let s1, s2;
+      if (mat === MAT_STONE) {
+        const micro = cellNoise(gx, gy, gz, seed + 89) * 0.015;
+        s1 = Math.max(0.10, Math.min(1, (0.98 + micro) * damageMult * charMult));
+        s2 = Math.max(0.10, Math.min(1, (0.97 + micro) * damageMult * charMult));
+      } else if (mat === MAT_IRON) {
+        // Keep undamaged Iron bright (1.0) so the shiny silver-blue mirror finish gleams vividly!
+        s1 = Math.max(0.12, Math.min(1, 1.0 * damageMult));
+        s2 = Math.max(0.12, Math.min(1, 0.98 * damageMult));
+      } else {
+        const elev = 0.92 + (gy / SIZE_Y) * 0.14;
+        const n = cellNoise(gx, gy, gz, seed + 89) * 0.05;
+        s1 = Math.max(0.10, Math.min(1, (elev + n + 0.02) * damageMult * charMult));
+        s2 = Math.max(0.10, Math.min(1, (elev + n - 0.02) * damageMult * charMult));
+      }
 
       if (distSq3(v0, v2) <= distSq3(v1, v3)) {
-        positions.push(...v0, ...v1, ...v2);
-        colors.push(r1, g1, b1, r1, g1, b1, r1, g1, b1);
-
-        positions.push(...v0, ...v2, ...v3);
-        colors.push(r2, g2, b2, r2, g2, b2, r2, g2, b2);
+        pushTriangleWithUV(bucket, v0, v1, v2, s1);
+        pushTriangleWithUV(bucket, v0, v2, v3, s2);
       } else {
-        positions.push(...v0, ...v1, ...v3);
-        colors.push(r1, g1, b1, r1, g1, b1, r1, g1, b1);
-
-        positions.push(...v1, ...v2, ...v3);
-        colors.push(r2, g2, b2, r2, g2, b2, r2, g2, b2);
+        pushTriangleWithUV(bucket, v0, v1, v3, s1);
+        pushTriangleWithUV(bucket, v1, v2, v3, s2);
       }
     }
 
@@ -668,16 +683,24 @@ export function generateCave(seedString) {
       }
     }
 
-    if (positions.length === 0) return;
+    const cGroup = new THREE.Group();
+    for (let m = 0; m < buckets.length; m++) {
+      const b = buckets[m];
+      if (b.pos.length === 0) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
+      geo.computeVertexNormals();
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, terrainMaterials.byId[m]);
+      cGroup.add(mesh);
+    }
 
-    const mesh = new THREE.Mesh(geo, material);
-    group.add(mesh);
-    chunkMeshes[chunkIdx] = mesh;
+    if (cGroup.children.length > 0) {
+      group.add(cGroup);
+      chunkGroups[chunkIdx] = cGroup;
+    }
   }
 
   function rebuildDirtyChunks(dirtySet) {
@@ -706,9 +729,6 @@ export function generateCave(seedString) {
     }
   }
 
-  /**
-   * Raycasts for the pickaxe and gathers solid interior voxels inside a small forward cone.
-   */
   function raycastMineCone(origin, dir, maxDist = 3.5) {
     const step = 0.08;
     for (let t = 0.2; t <= maxDist; t += step) {
@@ -770,13 +790,6 @@ export function generateCave(seedString) {
     return null;
   }
 
-  /**
-   * Deals 1 pickaxe hit to each voxel in the cone:
-   *  - Dirt (1 HP): breaks immediately
-   *  - Stone (2 HP): hit 1 darkens, hit 2 breaks
-   *  - Iron (4 HP): hits 1-3 progressively darken, hit 4 breaks
-   * Returns { affected, broken, primaryMat }.
-   */
   function mineVoxels(cells) {
     if (!Array.isArray(cells) || cells.length === 0) {
       return { affected: [], broken: [], primaryMat: MAT_DIRT };
@@ -837,12 +850,6 @@ export function generateCave(seedString) {
     return { affected, broken, primaryMat };
   }
 
-  /**
-   * Deals 1 fireball blast hit across a spherical radius:
-   *  - Dirt (1 HP): breaks immediately
-   *  - Stone (2 HP): blast 1 darkens visibly; blast 2 breaks cleanly
-   *  - Iron (4 HP): COMPLETELY IMMUNE to Fire Staff!
-   */
   function carveSphere(wx, wy, wz, radius = 2.78) {
     const minX = Math.max(2, Math.floor(worldToGridX(wx - radius - 1.5)));
     const maxX = Math.min(SIZE_X - 3, Math.ceil(worldToGridX(wx + radius + 1.5)));
@@ -865,28 +872,20 @@ export function generateCave(seedString) {
           const i = idx(x, y, z);
           const mat = materialType[i];
 
-          // Iron and Bedrock are completely immune to the Fire Staff
-          if (mat === MAT_IRON || mat === MAT_BEDROCK) {
-            continue;
-          }
+          if (mat === MAT_IRON || mat === MAT_BEDROCK) continue;
 
           if (dist <= radius && density[i] > 0) {
             if (hp[i] > 1) {
-              // Stone takes 1 hit -> darkens visibly; second blast breaks it
               hp[i] -= 1;
               markChunksAround(dirty, x, z);
             } else {
-              // Dirt (1 hit) or already-cracked Stone (now 0 HP) breaks smoothly!
               hp[i] = 0;
               const blastVal = Math.max(-1.0, Math.min(-0.25, (dist - radius) * 1.3 - 0.25));
-              if (blastVal < density[i]) {
-                density[i] = blastVal;
-              }
+              if (blastVal < density[i]) density[i] = blastVal;
               markChunksAround(dirty, x, z);
               destroyedPositions.push({ x: cx, y: cy, z: cz, mat });
             }
           } else if (dist < radius + 0.55 && density[i] <= 0) {
-            // Smoothly soften already-air boundary cells for rounded craters
             const blastVal = Math.max(-1.0, Math.min(1.0, (dist - radius) * 1.3));
             if (blastVal < density[i]) {
               density[i] = blastVal;
@@ -894,7 +893,6 @@ export function generateCave(seedString) {
             }
           }
 
-          // Light blast scorch on surviving Dirt/Stone rim (Iron stays clean & unharmed)
           if (dist <= scorchRadius && density[i] > 0) {
             const intensity = Math.round(
               Math.max(0, 1 - Math.max(0, dist - radius * 0.72) / (scorchRadius - radius * 0.72)) * 145
@@ -935,9 +933,7 @@ export function generateCave(seedString) {
 
   function findFloorY(wx, wz, startY) {
     for (let y = startY; y >= gridToWorldY(1); y -= 0.04) {
-      if (sampleDensity(wx, y, wz) > 0) {
-        return y + 0.04;
-      }
+      if (sampleDensity(wx, y, wz) > 0) return y + 0.04;
     }
     return gridToWorldY(spawnFloorY);
   }
@@ -950,25 +946,43 @@ export function generateCave(seedString) {
     new THREE.Vector3(spawnBX, findFloorY(spawnBX, spawnZ, gridToWorldY(spawnFloorY + 2.5)), spawnZ),
   ];
 
-  // --- Smooth, Non-Jittering 65-Degree Slope Capsule Collision ---
+  // --- Jitter-Free 65-Degree Slope Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
+
+  /**
+   * Lightweight check whether a stationary grounded player still has walkable support underneath
+   * without perturbing their coordinates (eliminates edge-standing micro-jitter completely).
+   */
+  function hasWalkableSupport(pos) {
+    const footR = 0.36;
+    sampleAirNormal(pos.x, pos.y + footR, pos.z, _n);
+    if (_n.y < WALKABLE_NORMAL_Y) return false;
+    // Check slightly below current foot contact (0.08m tolerance)
+    const d = sampleDensity(
+      pos.x - _n.x * footR,
+      pos.y + footR - _n.y * footR - 0.08,
+      pos.z - _n.z * footR
+    );
+    return d > -0.02;
+  }
 
   function resolvePlayerCapsule(pos, vel, wasGrounded) {
     let grounded = false;
     let groundNormalY = 1.0;
 
+    // 1. Torso & head collision (clean proportional push, zero constant overshoot bias)
     const upperSpheres = [
-      { yOff: 0.90, r: 0.36 },
-      { yOff: 1.36, r: 0.34 },
+      { yOff: 0.92, r: 0.35 },
+      { yOff: 1.38, r: 0.33 },
     ];
     for (let iter = 0; iter < 3; iter++) {
       for (const s of upperSpheres) {
         _sc.set(pos.x, pos.y + s.yOff, pos.z);
         sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
         const pen = sampleDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r);
-        if (pen > 0) {
-          const push = Math.min(0.22, pen * 0.50 + 0.004);
+        if (pen > 0.002) {
+          const push = Math.min(0.20, pen * 0.48);
           pos.addScaledVector(_n, push);
           const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
           if (vn < 0) {
@@ -980,14 +994,15 @@ export function generateCave(seedString) {
       }
     }
 
+    // 2. Foot sphere collision (65-degree walkable vs steep-wall separation, deadzone prevents edge chatter)
     const footR = 0.36;
     for (let iter = 0; iter < 4; iter++) {
       _sc.set(pos.x, pos.y + footR, pos.z);
       sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
       const pen = sampleDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR);
 
-      if (pen > 0) {
-        const push = Math.min(0.22, pen * 0.50 + 0.004);
+      if (pen > 0.002) {
+        const push = Math.min(0.20, pen * 0.48);
         if (_n.y >= WALKABLE_NORMAL_Y) {
           pos.y += push / Math.max(0.45, _n.y);
           grounded = true;
@@ -1003,14 +1018,21 @@ export function generateCave(seedString) {
           }
         }
       } else {
+        if (pen > -0.025 && _n.y >= WALKABLE_NORMAL_Y && vel.y <= 0.1) {
+          // Resting cleanly right on the surface without oscillating
+          grounded = true;
+          groundNormalY = _n.y;
+          if (vel.y < 0) vel.y = 0;
+        }
         break;
       }
     }
 
-    if (!grounded && wasGrounded && vel.y <= 0.15) {
-      const maxSnap = 0.26;
-      const probeCenterY = pos.y + footR - maxSnap;
-      sampleAirNormal(pos.x, probeCenterY, pos.z, _n);
+    // 3. Downhill ground-snap ONLY while moving horizontally (uses consistent foot-sphere normal!)
+    const horizSpeed = Math.hypot(vel.x, vel.z);
+    if (!grounded && wasGrounded && vel.y <= 0.15 && horizSpeed > 0.06) {
+      const maxSnap = 0.22;
+      sampleAirNormal(pos.x, pos.y + footR, pos.z, _n);
       if (_n.y >= WALKABLE_NORMAL_Y) {
         const footAt = (y) => sampleDensity(
           pos.x - _n.x * footR,
@@ -1019,7 +1041,7 @@ export function generateCave(seedString) {
         );
         if (footAt(pos.y - maxSnap) > 0) {
           let lo = pos.y - maxSnap;
-          let hi = pos.y + 0.01;
+          let hi = pos.y;
           for (let k = 0; k < 6; k++) {
             const mid = (lo + hi) * 0.5;
             if (footAt(mid) > 0) lo = mid;
@@ -1062,8 +1084,8 @@ export function generateCave(seedString) {
           pos.z - _projNorm.z * radius
         );
 
-        if (pen > 0) {
-          const push = Math.min(0.22, pen * 0.52 + 0.008);
+        if (pen > 0.002) {
+          const push = Math.min(0.22, pen * 0.52);
           if (_projNorm.y >= 0.52) {
             pos.y += push / _projNorm.y;
             grounded = true;
@@ -1122,14 +1144,15 @@ export function generateCave(seedString) {
     sampleDensity,
     sampleAirNormal,
     pushPointOutOfTerrain,
+    hasWalkableSupport,
     resolvePlayerCapsule,
     stepTorchProjectile,
     stepFireballProjectile,
     dispose() {
-      for (const m of chunkMeshes) {
-        if (m) m.geometry.dispose();
+      for (const cg of chunkGroups) {
+        disposeChunkGroup(cg);
       }
-      material.dispose();
+      terrainMaterials.dispose();
     },
   };
 }

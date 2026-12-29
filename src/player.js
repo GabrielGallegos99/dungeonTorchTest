@@ -30,6 +30,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   let pitch = 0;
   let bobTimer = 0;
   let landingDip = 0;
+  let smoothEyeY = 4 + EYE_HEIGHT;
   let locked = false;
   let grounded = false;
   let groundNormalY = 1.0;
@@ -244,6 +245,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     pitch = 0;
     bobTimer = 0;
     landingDip = 0;
+    smoothEyeY = vec3.y + EYE_HEIGHT;
     grounded = true;
     groundNormalY = 1.0;
     coyoteTimer = 0;
@@ -253,7 +255,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   }
 
   function syncCamera(bobOffset) {
-    camera.position.set(position.x, position.y + EYE_HEIGHT + bobOffset - landingDip, position.z);
+    camera.position.set(position.x, smoothEyeY + bobOffset - landingDip, position.z);
     camera.rotation.order = 'YXZ';
     camera.rotation.y = yaw;
     camera.rotation.x = pitch;
@@ -339,20 +341,39 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       }
     }
 
-    // 3. Apply gravity ONLY when airborne or on steep slopes (> 65 deg) so standing/walking
-    // on walkable slopes (<= 65 deg) has ZERO slipping and ZERO jitter!
-    if (!grounded || groundNormalY < WALKABLE_NORMAL_Y) {
-      velocity.y -= GRAVITY * dt;
+    // 3. Stationary rest lock: when standing completely still on a walkable edge/slope (<= 65 deg),
+    // verify support without running micro-push collision iterations (eliminates 100% of standing jitter!)
+    const stationary =
+      grounded &&
+      groundNormalY >= WALKABLE_NORMAL_Y &&
+      wishDir.lengthSq() === 0 &&
+      Math.hypot(velocity.x, velocity.z) < 0.04 &&
+      Math.abs(velocity.y) < 0.04;
+
+    if (stationary && cave && cave.hasWalkableSupport(position)) {
+      velocity.set(0, 0, 0);
     } else {
-      velocity.y = 0;
+      if (!grounded || groundNormalY < WALKABLE_NORMAL_Y) {
+        velocity.y -= GRAVITY * dt;
+      } else {
+        velocity.y = 0;
+      }
+
+      position.addScaledVector(velocity, dt);
+
+      if (cave) {
+        const res = cave.resolvePlayerCapsule(position, velocity, wasGrounded);
+        grounded = res.grounded;
+        groundNormalY = res.groundNormalY;
+      }
     }
 
-    position.addScaledVector(velocity, dt);
-
-    if (cave) {
-      const res = cave.resolvePlayerCapsule(position, velocity, wasGrounded);
-      grounded = res.grounded;
-      groundNormalY = res.groundNormalY;
+    // Smooth micro-steps in eye height when grounded so crossing curved edges feels silk-smooth
+    const targetEyeY = position.y + EYE_HEIGHT;
+    if (grounded && Math.abs(targetEyeY - smoothEyeY) < 0.35) {
+      smoothEyeY += (targetEyeY - smoothEyeY) * (1 - Math.exp(-26 * dt));
+    } else {
+      smoothEyeY = targetEyeY;
     }
 
     if (!wasGrounded && grounded && prevVelY < -2.6) {
