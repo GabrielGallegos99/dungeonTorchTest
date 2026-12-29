@@ -150,11 +150,23 @@ const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, as
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const activeEffects = [];
 
+// Authoritative voxel-state registry: guarantees 100% identical terrain across all 4 players!
 const appliedOpIds = new Set();
-const terrainOps = []; // { op: 'b'|'m', oid, ... }
-const pickedNaturalTorches = new Set(); // Track taken natural POI torches for late-join sync
-const syncedPeers = new Set(); // Only send full world_sync ONCE per newly joined peer (prevents periodic lag!)
+const modifiedVoxelMap = new Map(); // cellIdx -> [hp, dens100, scorch] for exact late-join sync
+const pickedNaturalTorches = new Set();
+const syncedPeers = new Set();
 let localEntitySeq = 0;
+
+function recordVoxelDeltas(flatDeltas) {
+  if (!Array.isArray(flatDeltas)) return;
+  for (let k = 0; k + 3 < flatDeltas.length; k += 4) {
+    modifiedVoxelMap.set(flatDeltas[k], [
+      flatDeltas[k + 1],
+      flatDeltas[k + 2],
+      flatDeltas[k + 3],
+    ]);
+  }
+}
 
 const _tmpLightPos = new THREE.Vector3();
 
@@ -213,7 +225,7 @@ function clearWorldEntities() {
   activeEffects.length = 0;
 
   appliedOpIds.clear();
-  terrainOps.length = 0;
+  modifiedVoxelMap.clear();
   pickedNaturalTorches.clear();
   syncedPeers.clear();
   clearMineHighlight();
@@ -282,6 +294,7 @@ function spawnFireball(id, pos, vel, ownerSelf) {
     fb,
     worldLight,
     age: 0,
+    awaitingOwnerBlast: false,
   });
 }
 
@@ -367,30 +380,68 @@ function applyExplosionToLocalPlayer(bx, by, bz) {
   localPlayer.applyDamage(dmg, 'Fireball blast');
 }
 
-function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
-  if (appliedOpIds.has(blastId)) return;
+/**
+ * Local caster triggers an authoritative explosion, computes exact voxel deltas,
+ * and returns them so all other players apply the EXACT same voxel state!
+ */
+function triggerLocalExplosion(blastId, x, y, z, radius) {
+  if (appliedOpIds.has(blastId) || !activeCave) return null;
   appliedOpIds.add(blastId);
-  terrainOps.push({ op: 'b', oid: blastId, x, y, z, r: radius });
-
   removeFireball(blastId);
 
-  if (activeCave) {
-    const destroyed = activeCave.carveSphere(x, y, z, radius);
-    highlightTerrainVersion++;
-    if (!silent) {
-      activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
-      const dist = Math.hypot(
-        localPlayer.position.x - x,
-        localPlayer.position.y + 0.85 - y,
-        localPlayer.position.z - z
-      );
-      sound.playFireballExplosion(dist);
-      applyExplosionToLocalPlayer(x, y, z);
+  const { destroyed, deltas } = activeCave.carveSphere(x, y, z, radius);
+  recordVoxelDeltas(deltas);
+  highlightTerrainVersion++;
+
+  activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
+  const dist = Math.hypot(
+    localPlayer.position.x - x,
+    localPlayer.position.y + 0.85 - y,
+    localPlayer.position.z - z
+  );
+  sound.playFireballExplosion(dist);
+  applyExplosionToLocalPlayer(x, y, z);
+
+  for (const t of droppedTorches.values()) {
+    if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
+      t.asleep = false;
     }
-    for (const t of droppedTorches.values()) {
-      if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
-        t.asleep = false;
-      }
+  }
+  return deltas;
+}
+
+/**
+ * Applies a remote player's authoritative explosion using their exact voxel deltas.
+ */
+function applyRemoteExplosion(blastId, x, y, z, radius, deltas) {
+  if (appliedOpIds.has(blastId) || !activeCave) return;
+  appliedOpIds.add(blastId);
+  removeFireball(blastId);
+
+  let destroyed;
+  if (Array.isArray(deltas) && deltas.length > 0) {
+    const res = activeCave.applyVoxelDeltas(deltas);
+    recordVoxelDeltas(deltas);
+    destroyed = res.broken;
+  } else {
+    const res = activeCave.carveSphere(x, y, z, radius);
+    recordVoxelDeltas(res.deltas);
+    destroyed = res.destroyed;
+  }
+  highlightTerrainVersion++;
+
+  activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
+  const dist = Math.hypot(
+    localPlayer.position.x - x,
+    localPlayer.position.y + 0.85 - y,
+    localPlayer.position.z - z
+  );
+  sound.playFireballExplosion(dist);
+  applyExplosionToLocalPlayer(x, y, z);
+
+  for (const t of droppedTorches.values()) {
+    if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
+      t.asleep = false;
     }
   }
 }
@@ -401,16 +452,19 @@ function chipColorForMaterial(mat) {
   return 0x6b4b32;
 }
 
-function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
-  if (!activeCave || !Array.isArray(cells) || cells.length === 0) return false;
-  if (appliedOpIds.has(opId)) return false;
+/**
+ * Local player performs authoritative pickaxe mining and returns exact voxel deltas for sync.
+ */
+function triggerLocalMine(opId, cells, hx, hy, hz) {
+  if (!activeCave || !Array.isArray(cells) || cells.length === 0) return null;
+  if (appliedOpIds.has(opId)) return null;
 
-  const { affected, broken, primaryMat } = activeCave.mineVoxels(cells);
-  if (affected.length === 0) return false;
-  highlightTerrainVersion++;
+  const { affected, broken, primaryMat, deltas } = activeCave.mineVoxels(cells);
+  if (affected.length === 0) return null;
 
   appliedOpIds.add(opId);
-  terrainOps.push({ op: 'm', oid: opId, cells });
+  recordVoxelDeltas(deltas);
+  highlightTerrainVersion++;
 
   if (broken.length > 0) {
     for (const t of droppedTorches.values()) {
@@ -423,21 +477,51 @@ function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
     }
   }
 
-  if (!silent) {
-    const cx = hx !== undefined ? hx : affected[0].x;
-    const cy = hy !== undefined ? hy : affected[0].y;
-    const cz = hz !== undefined ? hz : affected[0].z;
-    const chipCount = broken.length > 0 ? 8 + broken.length * 2 : 6;
-    activeEffects.push(createHitChipsEffect(scene, cx, cy, cz, chipCount, chipColorForMaterial(primaryMat)));
+  const cx = hx !== undefined ? hx : affected[0].x;
+  const cy = hy !== undefined ? hy : affected[0].y;
+  const cz = hz !== undefined ? hz : affected[0].z;
+  const chipCount = broken.length > 0 ? 8 + broken.length * 2 : 6;
+  activeEffects.push(createHitChipsEffect(scene, cx, cy, cz, chipCount, chipColorForMaterial(primaryMat)));
+  sound.playMaterialInteraction(primaryMat, broken.length > 0, 0);
 
-    const dist = Math.hypot(
-      localPlayer.position.x - cx,
-      localPlayer.position.y + 1.2 - cy,
-      localPlayer.position.z - cz
-    );
-    sound.playMaterialInteraction(primaryMat, broken.length > 0, dist);
+  return { deltas, primaryMat, broke: broken.length > 0 };
+}
+
+/**
+ * Applies a remote player's exact authoritative pickaxe voxel deltas.
+ */
+function applyRemoteMine(opId, deltas, primaryMat, broke, hx, hy, hz) {
+  if (!activeCave || appliedOpIds.has(opId)) return;
+  if (!Array.isArray(deltas) || deltas.length === 0) return;
+  appliedOpIds.add(opId);
+
+  const { broken, primaryMat: inferredMat } = activeCave.applyVoxelDeltas(deltas);
+  recordVoxelDeltas(deltas);
+  highlightTerrainVersion++;
+
+  if (broken.length > 0) {
+    for (const t of droppedTorches.values()) {
+      for (const b of broken) {
+        if (Math.hypot(t.pos.x - b.x, t.pos.y - b.y, t.pos.z - b.z) < 2.2) {
+          t.asleep = false;
+          break;
+        }
+      }
+    }
   }
-  return true;
+
+  const mat = primaryMat !== undefined ? primaryMat : inferredMat;
+  const didBreak = broke !== undefined ? broke : broken.length > 0;
+  if (hx !== undefined && hy !== undefined && hz !== undefined) {
+    const chipCount = didBreak ? 8 + broken.length * 2 : 6;
+    activeEffects.push(createHitChipsEffect(scene, hx, hy, hz, chipCount, chipColorForMaterial(mat)));
+    const dist = Math.hypot(
+      localPlayer.position.x - hx,
+      localPlayer.position.y + 1.2 - hy,
+      localPlayer.position.z - hz
+    );
+    sound.playMaterialInteraction(mat, didBreak, dist);
+  }
 }
 
 function findNearestDroppedTorch() {
@@ -506,11 +590,14 @@ const localPlayer = createLocalPlayer(camera, canvas, {
     if (hit && hit.cells.length > 0) {
       const { cells, hitPos } = hit;
       const mid = makeEntityId('mine');
-      if (applyMineCone(mid, cells, hitPos.x, hitPos.y, hitPos.z)) {
+      const res = triggerLocalMine(mid, cells, hitPos.x, hitPos.y, hitPos.z);
+      if (res && res.deltas.length > 0) {
         net?.sendEvent({
-          kind: 'mine_cone',
+          kind: 'mine_delta',
           mid,
-          cells,
+          d: res.deltas,
+          m: res.primaryMat,
+          b: res.broke ? 1 : 0,
           hx: round3(hitPos.x), hy: round3(hitPos.y), hz: round3(hitPos.z),
         });
       }
@@ -580,11 +667,10 @@ function respawnPlayer() {
 
 function sendWorldSnapshot() {
   if (!net || !inGame) return;
-  if (terrainOps.length === 0 && droppedTorches.size === 0 && pickedNaturalTorches.size === 0) return;
+  if (modifiedVoxelMap.size === 0 && droppedTorches.size === 0 && pickedNaturalTorches.size === 0) return;
 
   const torches = [];
   for (const t of droppedTorches.values()) {
-    // Only send player-thrown torches (natural torches already spawn deterministically)
     if (t.id.startsWith('nat_torch_')) continue;
     torches.push({
       tid: t.id,
@@ -594,13 +680,32 @@ function sendWorldSnapshot() {
     });
   }
 
-  net.sendEvent({
-    kind: 'world_sync',
-    seedNum: caveSeedNum,
-    ops: terrainOps.slice(-180),
-    torches,
-    pickedNat: Array.from(pickedNaturalTorches),
-  });
+  // Pack authoritative modified voxels in clean batches so late joiners match 100% pixel-for-pixel
+  const allDeltas = [];
+  for (const [cellI, vals] of modifiedVoxelMap.entries()) {
+    allDeltas.push(cellI, vals[0], vals[1], vals[2]);
+  }
+
+  const BATCH_INTS = 1600; // 400 voxels per chunk (~4 KB)
+  if (allDeltas.length <= BATCH_INTS) {
+    net.sendEvent({
+      kind: 'world_sync',
+      seedNum: caveSeedNum,
+      d: allDeltas,
+      torches,
+      pickedNat: Array.from(pickedNaturalTorches),
+    });
+  } else {
+    for (let offset = 0; offset < allDeltas.length; offset += BATCH_INTS) {
+      net.sendEvent({
+        kind: 'world_sync',
+        seedNum: caveSeedNum,
+        d: allDeltas.slice(offset, offset + BATCH_INTS),
+        torches: offset === 0 ? torches : [],
+        pickedNat: offset === 0 ? Array.from(pickedNaturalTorches) : [],
+      });
+    }
+  }
 }
 
 function handleGameEvent(evt, senderId) {
@@ -629,21 +734,17 @@ function handleGameEvent(evt, senderId) {
       false
     );
   } else if (evt.kind === 'fb_explode') {
-    triggerExplosion(evt.fid, evt.x, evt.y, evt.z, evt.r || FIREBALL_BLAST_RADIUS);
-  } else if (evt.kind === 'mine_cone') {
+    applyRemoteExplosion(evt.fid, evt.x, evt.y, evt.z, evt.r || FIREBALL_BLAST_RADIUS, evt.d);
+  } else if (evt.kind === 'mine_delta') {
     remotePlayers.get(senderId)?.triggerSwing();
-    applyMineCone(evt.mid || evt.eid, evt.cells, evt.hx, evt.hy, evt.hz);
+    applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
-    if (Array.isArray(evt.ops)) {
-      for (const item of evt.ops) {
-        if (item.op === 'b') {
-          triggerExplosion(item.oid, item.x, item.y, item.z, item.r || FIREBALL_BLAST_RADIUS, { silent: true });
-        } else if (item.op === 'm') {
-          applyMineCone(item.oid, item.cells, undefined, undefined, undefined, { silent: true });
-        }
-      }
+    if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
+      activeCave.applyVoxelDeltas(evt.d);
+      recordVoxelDeltas(evt.d);
+      highlightTerrainVersion++;
     }
     if (Array.isArray(evt.pickedNat)) {
       for (const tid of evt.pickedNat) {
@@ -968,29 +1069,41 @@ function animate() {
 
     for (const f of Array.from(activeFireballs.values())) {
       f.age += dt;
-      const impacted = activeCave.stepFireballProjectile(f.pos, f.vel, dt, FIREBALL_GRAVITY, 0.22);
-      f.fb.group.position.copy(f.pos);
-      f.fb.update(elapsed);
+      if (!f.awaitingOwnerBlast) {
+        const impacted = activeCave.stepFireballProjectile(f.pos, f.vel, dt, FIREBALL_GRAVITY, 0.22);
+        f.fb.group.position.copy(f.pos);
+        f.fb.update(elapsed);
 
-      _tmpLightPos.copy(f.pos);
-      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.26);
-      f.worldLight.position.copy(_tmpLightPos);
+        _tmpLightPos.copy(f.pos);
+        activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.26);
+        f.worldLight.position.copy(_tmpLightPos);
 
-      if (impacted || f.age >= FIREBALL_MAX_LIFE) {
-        const bx = round3(f.pos.x);
-        const by = round3(f.pos.y);
-        const bz = round3(f.pos.z);
-        if (f.ownerSelf) {
-          net?.sendEvent({
-            kind: 'fb_explode',
-            fid: f.id,
-            x: bx,
-            y: by,
-            z: bz,
-            r: FIREBALL_BLAST_RADIUS,
-          });
+        if (impacted || f.age >= FIREBALL_MAX_LIFE) {
+          if (f.ownerSelf) {
+            // Caster authoritatively detonates and broadcasts exact modified voxel deltas!
+            const bx = round3(f.pos.x);
+            const by = round3(f.pos.y);
+            const bz = round3(f.pos.z);
+            const deltas = triggerLocalExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
+            net?.sendEvent({
+              kind: 'fb_explode',
+              fid: f.id,
+              x: bx,
+              y: by,
+              z: bz,
+              r: FIREBALL_BLAST_RADIUS,
+              d: deltas || [],
+            });
+          } else {
+            // Remote client hides the projectile visually and waits for caster's authoritative fb_explode
+            // so BOTH players ALWAYS carve the 100% exact same voxels!
+            f.awaitingOwnerBlast = true;
+            f.fb.group.visible = false;
+            f.worldLight.visible = false;
+          }
         }
-        triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
+      } else if (f.age >= FIREBALL_MAX_LIFE + 2.0) {
+        removeFireball(f.id);
       }
     }
 

@@ -265,14 +265,16 @@ export function generateCave(seedString) {
   }
 
   /**
-   * Smoothly bevels and settles terrain around newly mined or blasted voxels:
-   *  - Dissolves sharp jagged Dirt/Stone teeth/fins with >= 4 exposed air faces (out of 6)
-   *    so protruding spikes never hang up adjacent terrain or snag player movement.
-   *  - Gently tapers density of surviving 2- and 3-air-face Dirt/Stone corner lips
-   *    (sign-preserving: never collapses flat walls!) so both visuals and collision
-   *    flow into smooth walkable slopes.
+   * Sign-preserving smooth beveling around mined/blasted terrain:
+   *  - NEVER breaks or deletes any voxel that still has remaining HP (fixes the bug where
+   *    full-HP Stone broke alongside 1-HP Stone, and stops chaotic fireball tearing!).
+   *  - Only cleans up completely disconnected mid-air 0-neighbor specks (6 air neighbors)
+   *    so nothing floats in empty space.
+   *  - Softens density of surviving 2- and 3-air-face Dirt/Stone corner lips so Surface Nets
+   *    plus Laplacian vertex relaxation produces smooth, non-jagged walkable slopes.
+   * Records every touched cell index in `touchedIndices` (when provided) for exact co-op sync.
    */
-  function relaxCarvedArea(x0, x1, y0, y1, z0, z1, dirtySet) {
+  function relaxCarvedArea(x0, x1, y0, y1, z0, z1, dirtySet, touchedIndices = null, isInitialGen = false) {
     const minX = Math.max(2, x0);
     const maxX = Math.min(SIZE_X - 3, x1);
     const minY = Math.max(2, y0);
@@ -280,46 +282,44 @@ export function generateCave(seedString) {
     const minZ = Math.max(2, z0);
     const maxZ = Math.min(SIZE_Z - 3, z1);
 
-    // Pass 1: Erode sharp protruding spikes/fins (>= 4 air neighbors) in Dirt/Stone
-    //         and completely disconnected 0-neighbor specks in Iron/Metal
-    for (let pass = 0; pass < 2; pass++) {
-      const toErode = [];
-      for (let y = minY; y <= maxY; y++) {
-        const yOff = y * SY_STRIDE;
-        for (let z = minZ; z <= maxZ; z++) {
-          const yzOff = yOff + z * SIZE_X;
-          for (let x = minX; x <= maxX; x++) {
-            const i = yzOff + x;
-            if (density[i] <= 0) continue;
-            const mat = materialType[i];
-            if (mat === MAT_BEDROCK) continue;
+    // Pass 1: During live gameplay, ONLY remove completely floating 6-air-neighbor specks
+    //         (never break attached Stone/Iron/Metal or untouched Dirt!).
+    //         During initial cave generation, also tidy 5-air-neighbor Dirt/Stone nubs.
+    const toRemove = [];
+    for (let y = minY; y <= maxY; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = minZ; z <= maxZ; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = minX; x <= maxX; x++) {
+          const i = yzOff + x;
+          if (density[i] <= 0) continue;
+          const mat = materialType[i];
+          if (mat === MAT_BEDROCK) continue;
 
-            let airNeighbors = 0;
-            if (density[i + 1] <= 0) airNeighbors++;
-            if (density[i - 1] <= 0) airNeighbors++;
-            if (density[i + SIZE_X] <= 0) airNeighbors++;
-            if (density[i - SIZE_X] <= 0) airNeighbors++;
-            if (density[i + SY_STRIDE] <= 0) airNeighbors++;
-            if (density[i - SY_STRIDE] <= 0) airNeighbors++;
+          let airNeighbors = 0;
+          if (density[i + 1] <= 0) airNeighbors++;
+          if (density[i - 1] <= 0) airNeighbors++;
+          if (density[i + SIZE_X] <= 0) airNeighbors++;
+          if (density[i - SIZE_X] <= 0) airNeighbors++;
+          if (density[i + SY_STRIDE] <= 0) airNeighbors++;
+          if (density[i - SY_STRIDE] <= 0) airNeighbors++;
 
-            if (mat === MAT_IRON || mat === MAT_METAL_SHEET) {
-              if (airNeighbors === 6) toErode.push([x, z, i]);
-            } else if (airNeighbors >= 4) {
-              toErode.push([x, z, i]);
-            }
+          if (airNeighbors === 6) {
+            toRemove.push([x, z, i]);
+          } else if (isInitialGen && (mat === MAT_DIRT || mat === MAT_STONE) && airNeighbors >= 5) {
+            toRemove.push([x, z, i]);
           }
         }
       }
-      if (toErode.length === 0) break;
-      for (const [x, z, i] of toErode) {
-        density[i] = -0.32;
-        hp[i] = 0;
-        if (dirtySet) markChunksAround(dirtySet, x, z);
-      }
+    }
+    for (const [x, z, i] of toRemove) {
+      density[i] = -0.35;
+      hp[i] = 0;
+      if (dirtySet) markChunksAround(dirtySet, x, z);
+      if (touchedIndices) touchedIndices.add(i);
     }
 
-    // Pass 2: Sign-preserving bevel on surviving Dirt/Stone corner lips (2 or 3 air faces)
-    //         so adjacent higher voxels slope down smoothly instead of forming sharp steps!
+    // Pass 2: Sign-preserving density bevel on surviving Dirt/Stone corner lips (never changes HP!)
     for (let y = minY; y <= maxY; y++) {
       const yOff = y * SY_STRIDE;
       for (let z = minZ; z <= maxZ; z++) {
@@ -338,12 +338,14 @@ export function generateCave(seedString) {
           if (density[i + SY_STRIDE] <= 0) airNeighbors++;
           if (density[i - SY_STRIDE] <= 0) airNeighbors++;
 
-          if (airNeighbors === 3 && density[i] > 0.24) {
+          if (airNeighbors >= 3 && density[i] > 0.24) {
             density[i] = 0.24;
             if (dirtySet) markChunksAround(dirtySet, x, z);
+            if (touchedIndices) touchedIndices.add(i);
           } else if (airNeighbors === 2 && density[i] > 0.52) {
             density[i] = 0.52;
             if (dirtySet) markChunksAround(dirtySet, x, z);
+            if (touchedIndices) touchedIndices.add(i);
           }
         }
       }
@@ -793,7 +795,7 @@ export function generateCave(seedString) {
       }
     }
   }
-  relaxCarvedArea(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3, null);
+  relaxCarvedArea(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3, null, null, true);
 
   // --- Continuous Density Sampling & Analytic Surface Normal ---
   function sampleDensity(wx, wy, wz) {
@@ -1560,12 +1562,76 @@ export function generateCave(seedString) {
     };
   }
 
+  /**
+   * Encodes a set of modified cell indices into a compact flat integer array
+   * [idx, hp, densityScaled100, scorch, ...] for 100% exact co-op synchronization.
+   */
+  function encodeCellDeltas(touchedIndices) {
+    const out = [];
+    for (const i of touchedIndices) {
+      out.push(i, hp[i], Math.round(density[i] * 100), scorch[i]);
+    }
+    return out;
+  }
+
+  /**
+   * Applies authoritative voxel state deltas received from another player so every client
+   * has the EXACT same broken/damaged voxels, crater geometry, and HP values!
+   */
+  function applyVoxelDeltas(flatDeltas) {
+    if (!Array.isArray(flatDeltas) || flatDeltas.length < 4) {
+      return { broken: [], primaryMat: MAT_STONE };
+    }
+    const dirty = new Set();
+    const broken = [];
+    let primaryMat = MAT_STONE;
+    let firstMatSet = false;
+
+    for (let k = 0; k + 3 < flatDeltas.length; k += 4) {
+      const i = flatDeltas[k];
+      const newHp = flatDeltas[k + 1];
+      const newDens = flatDeltas[k + 2] / 100;
+      const newScorch = flatDeltas[k + 3];
+      if (i < 0 || i >= totalCells) continue;
+
+      const mat = materialType[i];
+      if (!firstMatSet && mat !== MAT_BEDROCK) {
+        primaryMat = mat;
+        firstMatSet = true;
+      }
+
+      const wasSolid = density[i] > 0;
+      hp[i] = newHp;
+      density[i] = newDens;
+      scorch[i] = newScorch;
+
+      const y = Math.floor(i / SY_STRIDE);
+      const rem = i - y * SY_STRIDE;
+      const z = Math.floor(rem / SIZE_X);
+      const x = rem - z * SIZE_X;
+      markChunksAround(dirty, x, z);
+
+      if (wasSolid && newDens <= 0) {
+        broken.push({
+          x: gridToWorldX(x),
+          y: gridToWorldY(y),
+          z: gridToWorldZ(z),
+          mat,
+        });
+      }
+    }
+
+    rebuildDirtyChunks(dirty);
+    return { broken, primaryMat };
+  }
+
   function mineVoxels(cells) {
     if (!Array.isArray(cells) || cells.length === 0) {
-      return { affected: [], broken: [], primaryMat: MAT_STONE };
+      return { affected: [], broken: [], primaryMat: MAT_STONE, deltas: [] };
     }
 
     const dirty = new Set();
+    const touched = new Set();
     const affected = [];
     const broken = [];
     let primaryMat = MAT_STONE;
@@ -1579,7 +1645,6 @@ export function generateCave(seedString) {
       const mat = materialType[i];
       if (mat === MAT_BEDROCK) continue;
 
-      // Enforce strictly 1 Metal Sheet voxel damaged per pickaxe swing
       if (mat === MAT_METAL_SHEET) {
         if (metalDamaged) continue;
         metalDamaged = true;
@@ -1587,6 +1652,7 @@ export function generateCave(seedString) {
 
       if (affected.length === 0) primaryMat = mat;
 
+      // Strictly decrement each individual voxel's own HP by 1 (never breaks full-HP Stone early!)
       if (hp[i] > 1) {
         hp[i] -= 1;
       } else {
@@ -1600,6 +1666,7 @@ export function generateCave(seedString) {
         });
       }
 
+      touched.add(i);
       affected.push({
         x: gridToWorldX(gx),
         y: gridToWorldY(gy),
@@ -1617,16 +1684,23 @@ export function generateCave(seedString) {
     }
 
     if (affected.length === 0) {
-      return { affected, broken, primaryMat };
+      return { affected, broken, primaryMat, deltas: [] };
     }
 
     if (broken.length > 0) {
-      relaxCarvedArea(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty);
+      relaxCarvedArea(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty, touched, false);
     }
     rebuildDirtyChunks(dirty);
-    return { affected, broken, primaryMat };
+    return { affected, broken, primaryMat, deltas: encodeCellDeltas(touched) };
   }
 
+  /**
+   * Uniform spherical fireball hit: hits EVERY non-immune voxel strictly inside `radius` by 1 HP.
+   *  - Dirt (1 HP) breaks cleanly across the whole sphere.
+   *  - Stone (2 HP) uniformly takes 1 hit (darkens across the sphere); 2nd fireball breaks it cleanly!
+   *  - Iron & Metal Sheets are immune.
+   * Returns { destroyed, deltas } so the exact voxel changes sync identically to all players.
+   */
   function carveSphere(wx, wy, wz, radius = 2.78) {
     const scorchRadius = radius + 0.85;
     const minX = Math.max(2, Math.floor(worldToGridX(wx - scorchRadius - 0.6)));
@@ -1637,7 +1711,8 @@ export function generateCave(seedString) {
     const maxZ = Math.min(SIZE_Z - 3, Math.ceil(worldToGridZ(wz + scorchRadius + 0.6)));
 
     const dirty = new Set();
-    const destroyedPositions = [];
+    const touched = new Set();
+    const destroyed = [];
 
     for (let y = minY; y <= maxY; y++) {
       const cy = gridToWorldY(y);
@@ -1651,19 +1726,22 @@ export function generateCave(seedString) {
           const i = yzOff + x;
           const mat = materialType[i];
 
-          // Iron, Metal Sheets, and Bedrock are completely immune to Fire Staff blasts
           if (mat === MAT_IRON || mat === MAT_METAL_SHEET || mat === MAT_BEDROCK) continue;
 
           if (dist <= radius && density[i] > 0) {
             if (hp[i] > 1) {
               hp[i] -= 1;
+              touched.add(i);
               markChunksAround(dirty, x, z);
             } else {
               hp[i] = 0;
-              const blastVal = Math.max(-0.85, Math.min(-0.30, (dist - radius) * 0.9 - 0.30));
+              // Smooth, uniform spherical cavity falloff strictly inside radius
+              const normDist = dist / radius;
+              const blastVal = -0.35 - (1 - normDist) * 0.55;
               if (blastVal < density[i]) density[i] = blastVal;
+              touched.add(i);
               markChunksAround(dirty, x, z);
-              destroyedPositions.push({ x: cx, y: cy, z: cz, mat });
+              destroyed.push({ x: cx, y: cy, z: cz, mat });
             }
           }
 
@@ -1673,6 +1751,7 @@ export function generateCave(seedString) {
             );
             if (intensity > scorch[i]) {
               scorch[i] = Math.min(165, intensity);
+              touched.add(i);
               markChunksAround(dirty, x, z);
             }
           }
@@ -1680,11 +1759,11 @@ export function generateCave(seedString) {
       }
     }
 
-    if (destroyedPositions.length > 0) {
-      relaxCarvedArea(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
+    if (destroyed.length > 0) {
+      relaxCarvedArea(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, touched, false);
     }
     rebuildDirtyChunks(dirty);
-    return destroyedPositions;
+    return { destroyed, deltas: encodeCellDeltas(touched) };
   }
 
   const _lightNorm = new THREE.Vector3();
@@ -1942,6 +2021,7 @@ export function generateCave(seedString) {
     raycastMineCone,
     mineVoxels,
     carveSphere,
+    applyVoxelDeltas,
     sampleDensity,
     sampleAirNormal,
     pushPointOutOfTerrain,
