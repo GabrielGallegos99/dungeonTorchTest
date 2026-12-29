@@ -35,6 +35,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   let grounded = false;
   let groundNormalY = 1.0;
   let coyoteTimer = 0;
+  let jumpLockTimer = 0;
   let jumpQueued = false;
   let primaryHeld = false;
 
@@ -249,6 +250,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     grounded = true;
     groundNormalY = 1.0;
     coyoteTimer = 0;
+    jumpLockTimer = 0;
     jumpQueued = false;
     primaryHeld = false;
     syncCamera(0);
@@ -271,6 +273,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     if (equipAnim > 0) equipAnim = Math.max(0, equipAnim - dt * 4.8);
     if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 3.8);
     if (castAnim > 0) castAnim = Math.max(0, castAnim - dt * 3.5);
+    if (jumpLockTimer > 0) jumpLockTimer = Math.max(0, jumpLockTimer - dt);
 
     // Hold-to-mine while holding Left Click with Pickaxe
     if (primaryHeld && locked && getActiveItem() === 'pickaxe' && actionCooldown <= 0) {
@@ -329,8 +332,10 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       velocity.z = 0;
     }
 
-    // 2. Floaty single jump with coyote grace
-    if (grounded) {
+    // 2. Single jump: allowed whenever any non-steep (<= 65 deg) terrain is close underneath
+    //    (prevents voxel bumps lifting feet from blocking jumps, while disallowing >65 deg walls
+    //    and preventing mid-air double jumps via jumpLockTimer)
+    if (grounded && groundNormalY >= WALKABLE_NORMAL_Y) {
       coyoteTimer = COYOTE_TIME;
     } else {
       coyoteTimer = Math.max(0, coyoteTimer - dt);
@@ -338,10 +343,14 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
 
     if (jumpQueued) {
       jumpQueued = false;
-      if (coyoteTimer > 0) {
+      const canJump =
+        jumpLockTimer <= 0 &&
+        (coyoteTimer > 0 || (cave && cave.canJumpOffTerrain(position)));
+      if (canJump) {
         velocity.y = JUMP_VELOCITY;
         grounded = false;
         coyoteTimer = 0;
+        jumpLockTimer = 0.22; // Prevents double-jumping during initial ascent past 0.44m probe
       }
     }
 

@@ -118,7 +118,7 @@ function createStoneTexture() {
 }
 
 /**
- * Iron: sleek flowing waves of light icy blue and bright silver.
+ * Iron: flowing brushed waves of metallic silver and pewter grey (no blue).
  */
 function createIronTexture() {
   const size = 256;
@@ -129,23 +129,21 @@ function createIronTexture() {
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
-  // Seamless periodic waves (integer multiples of 2*PI over [0, size])
   const tau = Math.PI * 2;
   for (let y = 0; y < size; y++) {
     const ny = (y / size) * tau;
     for (let x = 0; x < size; x++) {
       const nx = (x / size) * tau;
 
-      // Flowing layered silver & light-blue metallic waves
       const warp = Math.sin(nx * 2 + ny) * 0.75 + Math.cos(ny * 3 - nx) * 0.45;
       const wave1 = Math.sin((nx * 2 + ny * 3) + warp * 2.1);
       const wave2 = Math.sin((nx * 4 - ny * 2) - warp * 1.4) * 0.45;
       const t = Math.max(0, Math.min(1, 0.5 + (wave1 * 0.65 + wave2 * 0.35) * 0.5));
 
-      // Blend smoothly between vivid light blue (#79bdf7) and bright polished silver (#e6eff8)
-      const r = Math.round(121 + (232 - 121) * t);
-      const g = Math.round(189 + (240 - 189) * t);
-      const b = Math.round(247 + (249 - 247) * t);
+      // Blend smoothly between dark iron grey (#767a80) and brushed silver (#cfd4da)
+      const r = Math.round(118 + (207 - 118) * t);
+      const g = Math.round(122 + (212 - 122) * t);
+      const b = Math.round(128 + (218 - 128) * t);
 
       const p = (y * size + x) * 4;
       data[p] = r;
@@ -160,7 +158,7 @@ function createIronTexture() {
 }
 
 /**
- * Procedural mirror-like environment CubeTexture for shiny Iron reflections in a dark cave.
+ * Soft neutral silver/grey environment CubeTexture for brushed metallic Iron sheen.
  */
 function createIronEnvMap() {
   const size = 64;
@@ -172,21 +170,17 @@ function createIronEnvMap() {
     c.height = size;
     const ctx = c.getContext('2d');
 
-    // Deep glossy steel-blue ambient base with crisp bright silver specular reflection bands
     const grad = ctx.createLinearGradient(0, 0, size, size);
-    grad.addColorStop(0.0, '#1e2c3d');
-    grad.addColorStop(0.35, '#5f87b0');
-    grad.addColorStop(0.50, '#d8ecff');
-    grad.addColorStop(0.65, '#46688c');
-    grad.addColorStop(1.0, '#182230');
+    grad.addColorStop(0.0, '#2a2c30');
+    grad.addColorStop(0.40, '#6c7076');
+    grad.addColorStop(0.55, '#b8bdc4');
+    grad.addColorStop(0.75, '#54585e');
+    grad.addColorStop(1.0, '#242629');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
 
-    // Extra specular sheen highlight stripe for mirror-like glints when turning or holding a torch
-    ctx.fillStyle = 'rgba(235, 248, 255, 0.55)';
-    ctx.fillRect(0, Math.floor(size * 0.22), size, 5);
-    ctx.fillStyle = 'rgba(160, 212, 255, 0.35)';
-    ctx.fillRect(0, Math.floor(size * 0.72), size, 4);
+    ctx.fillStyle = 'rgba(215, 220, 226, 0.28)';
+    ctx.fillRect(0, Math.floor(size * 0.28), size, 8);
 
     faces.push(c);
   }
@@ -230,20 +224,20 @@ export function createTerrainMaterials() {
     metalness: 0.03,
   });
 
-  // Definitive mirror-like shiny Iron: crisp torch specular glare + subtle silver-blue mirror reflections
+  // Dull-shiny metallic silver/grey Iron (soft satin shine without harsh chrome mirror glare)
   const iron = new THREE.MeshPhysicalMaterial({
     map: ironTex,
     vertexColors: true,
     flatShading: true,
-    metalness: 0.58,
-    roughness: 0.06,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.03,
-    reflectivity: 1.0,
-    specularIntensity: 1.0,
-    specularColor: new THREE.Color(0xdcf0ff),
+    metalness: 0.62,
+    roughness: 0.34,
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.32,
+    reflectivity: 0.65,
+    specularIntensity: 0.75,
+    specularColor: new THREE.Color(0xd8dce0),
     envMap: ironEnvMap,
-    envMapIntensity: 0.58,
+    envMapIntensity: 0.42,
   });
 
   return {

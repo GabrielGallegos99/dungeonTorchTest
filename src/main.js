@@ -73,6 +73,7 @@ const activeEffects = [];
 
 const appliedOpIds = new Set();
 const terrainOps = []; // { op: 'b'|'m', oid, ... }
+const syncedPeers = new Set(); // Only send full world_sync ONCE per newly joined peer (prevents periodic lag!)
 let localEntitySeq = 0;
 
 const _tmpLightPos = new THREE.Vector3();
@@ -102,6 +103,7 @@ function getOrCreateRemotePlayer(peerId) {
 }
 
 function removeRemotePlayer(peerId) {
+  syncedPeers.delete(peerId);
   const rp = remotePlayers.get(peerId);
   if (!rp) return;
   scene.remove(rp.root);
@@ -132,6 +134,7 @@ function clearWorldEntities() {
 
   appliedOpIds.clear();
   terrainOps.length = 0;
+  syncedPeers.clear();
 }
 
 function disposeActiveCave() {
@@ -226,7 +229,7 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
 }
 
 function chipColorForMaterial(mat) {
-  if (mat === MAT_IRON) return 0x9eb2cc;
+  if (mat === MAT_IRON) return 0xb8bec6;
   if (mat === MAT_STONE) return 0x676b73;
   return 0x6b4b32;
 }
@@ -499,13 +502,11 @@ function enterRoom(code, hostRole) {
       if (peerCount > 0) {
         net?.sendHello(caveSeedNum);
         net?.sendState(localPlayer.getNetworkState());
-        sendWorldSnapshot();
       }
     },
     onPeerJoinedRaw() {
       net?.sendHello(caveSeedNum);
       net?.sendState(localPlayer.getNetworkState());
-      sendWorldSnapshot();
     },
     onPeerLeave(peerId) {
       removeRemotePlayer(peerId);
@@ -514,14 +515,18 @@ function enterRoom(code, hostRole) {
       const fullCode = activeRoomCode;
       leaveRoom(`Room ${fullCode} is full (${MAX_PLAYERS}/${MAX_PLAYERS} players). Create a new cave or try another code.`);
     },
-    onPeerHello(_peerId, msg) {
+    onPeerHello(peerId, msg) {
       if (typeof msg.seedNum === 'number' && msg.seedNum > caveSeedNum) {
         buildCave(msg.seedNum);
       } else if (typeof msg.seedNum === 'number' && msg.seedNum < caveSeedNum) {
         net?.sendSeed(caveSeedNum);
       }
       net?.sendState(localPlayer.getNetworkState());
-      sendWorldSnapshot();
+      // Only send full world_sync ONCE when a new peer first appears (not every 2.5s heartbeat!)
+      if (peerId && !syncedPeers.has(peerId)) {
+        syncedPeers.add(peerId);
+        sendWorldSnapshot();
+      }
     },
     onSeedSync(seedNum) {
       if (typeof seedNum === 'number' && seedNum !== caveSeedNum) {

@@ -48,7 +48,7 @@ export const VZ = 0.64;
 const SIZE_X = 96;
 const SIZE_Y = 30;
 const SIZE_Z = 96;
-const CHUNK_SIZE = 12; // 8 x 8 = 64 fast-rebuilding chunks
+const CHUNK_SIZE = 8; // Smaller 8x8 chunks rebuild >2x faster on fireball blasts
 
 // Walkable slope cutoff: player only slips on angles steeper than 65 degrees
 export const WALKABLE_NORMAL_Y = Math.cos((65 * Math.PI) / 180);
@@ -392,28 +392,31 @@ export function generateCave(seedString) {
     carveWormBranch(src.x, src.floorY, src.z, rng() * Math.PI * 2, 7 + Math.floor(rng() * 5));
   }
 
-  // 6. One gentle 3D box-smoothing pass on the interior density field for silky low-poly angles
+  // 6. Two gentle 3D smoothing passes on the interior density field so 2x-LoD edges stay smooth & non-jagged
   const smoothed = new Float32Array(density);
-  for (let y = 3; y <= SIZE_Y - 4; y++) {
-    const yOff = y * SY_STRIDE;
-    for (let z = 3; z <= SIZE_Z - 4; z++) {
-      const yzOff = yOff + z * SIZE_X;
-      for (let x = 3; x <= SIZE_X - 4; x++) {
-        const i = yzOff + x;
-        const c = density[i];
-        // Skip deep interior rock/air far from surface for speed
-        if (c > 0.92 || c < -0.92) continue;
-        const avg = (
-          c * 4.0 +
-          density[i + 1] + density[i - 1] +
-          density[i + SIZE_X] + density[i - SIZE_X] +
-          density[i + SY_STRIDE] + density[i - SY_STRIDE]
-        ) * 0.1;
-        smoothed[i] = avg;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 3; y <= SIZE_Y - 4; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = 3; z <= SIZE_Z - 4; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = 3; x <= SIZE_X - 4; x++) {
+          const i = yzOff + x;
+          const c = density[i];
+          if (c > 0.94 || c < -0.94) {
+            smoothed[i] = c;
+            continue;
+          }
+          smoothed[i] = (
+            c * 3.0 +
+            density[i + 1] + density[i - 1] +
+            density[i + SIZE_X] + density[i - SIZE_X] +
+            density[i + SY_STRIDE] + density[i - SY_STRIDE]
+          ) / 9.0;
+        }
       }
     }
+    density.set(smoothed);
   }
-  density.set(smoothed);
 
   // 7. Assign Materials:
   //    - Stone = ~75% (default base, 3x more common than Dirt)
@@ -858,15 +861,68 @@ export function generateCave(seedString) {
     }
   }
 
+  // Only dirty adjacent chunks when a modified voxel actually touches a chunk boundary
   function markChunksAround(dirtySet, gx, gz) {
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = Math.floor((gx + dx) / CHUNK_SIZE);
-        const cz = Math.floor((gz + dz) / CHUNK_SIZE);
-        if (cx >= 0 && cx < chunksX && cz >= 0 && cz < chunksZ) {
-          dirtySet.add(cz * chunksX + cx);
+    const cx = Math.floor(gx / CHUNK_SIZE);
+    const cz = Math.floor(gz / CHUNK_SIZE);
+    const lx = gx - cx * CHUNK_SIZE;
+    const lz = gz - cz * CHUNK_SIZE;
+
+    const minDx = lx <= 1 ? -1 : 0;
+    const maxDx = lx >= CHUNK_SIZE - 2 ? 1 : 0;
+    const minDz = lz <= 1 ? -1 : 0;
+    const maxDz = lz >= CHUNK_SIZE - 2 ? 1 : 0;
+
+    for (let dz = minDz; dz <= maxDz; dz++) {
+      const ncz = cz + dz;
+      if (ncz < 0 || ncz >= chunksZ) continue;
+      for (let dx = minDx; dx <= maxDx; dx++) {
+        const ncx = cx + dx;
+        if (ncx < 0 || ncx >= chunksX) continue;
+        dirtySet.add(ncz * chunksX + ncx);
+      }
+    }
+  }
+
+  /**
+   * Local smoothing pass around mined/blasted regions to eliminate jagged 1-voxel lips
+   * that could snag the player while walking.
+   */
+  function smoothLocalRegion(x0, x1, y0, y1, z0, z1, dirtySet) {
+    const minX = Math.max(3, x0);
+    const maxX = Math.min(SIZE_X - 4, x1);
+    const minY = Math.max(3, y0);
+    const maxY = Math.min(SIZE_Y - 4, y1);
+    const minZ = Math.max(3, z0);
+    const maxZ = Math.min(SIZE_Z - 4, z1);
+
+    const updates = [];
+    for (let y = minY; y <= maxY; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = minZ; z <= maxZ; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = minX; x <= maxX; x++) {
+          const i = yzOff + x;
+          // Preserve intact Iron veins cleanly
+          if (materialType[i] === MAT_IRON && density[i] > 0) continue;
+          const c = density[i];
+          if (c > 0.92 || c < -0.92) continue;
+          const avg = (
+            c * 4.0 +
+            density[i + 1] + density[i - 1] +
+            density[i + SIZE_X] + density[i - SIZE_X] +
+            density[i + SY_STRIDE] + density[i - SY_STRIDE]
+          ) * 0.1;
+          if (Math.abs(avg - c) > 0.02) {
+            updates.push(i, avg, x, z);
+          }
         }
       }
+    }
+
+    for (let k = 0; k < updates.length; k += 4) {
+      density[updates[k]] = updates[k + 1];
+      markChunksAround(dirtySet, updates[k + 2], updates[k + 3]);
     }
   }
 
@@ -1036,22 +1092,23 @@ export function generateCave(seedString) {
 
     if (broken.length > 0) {
       pruneTinyFloaters(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty);
+      smoothLocalRegion(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
     }
     rebuildDirtyChunks(dirty);
     return { affected, broken, primaryMat };
   }
 
   function carveSphere(wx, wy, wz, radius = 2.78) {
-    const minX = Math.max(2, Math.floor(worldToGridX(wx - radius - 1.5)));
-    const maxX = Math.min(SIZE_X - 3, Math.ceil(worldToGridX(wx + radius + 1.5)));
-    const minY = Math.max(2, Math.floor(worldToGridY(wy - radius - 1.5)));
-    const maxY = Math.min(SIZE_Y - 3, Math.ceil(worldToGridY(wy + radius + 1.5)));
-    const minZ = Math.max(2, Math.floor(worldToGridZ(wz - radius - 1.5)));
-    const maxZ = Math.min(SIZE_Z - 3, Math.ceil(worldToGridZ(wz + radius + 1.5)));
+    const scorchRadius = radius + 0.85;
+    const minX = Math.max(2, Math.floor(worldToGridX(wx - scorchRadius - 0.6)));
+    const maxX = Math.min(SIZE_X - 3, Math.ceil(worldToGridX(wx + scorchRadius + 0.6)));
+    const minY = Math.max(2, Math.floor(worldToGridY(wy - scorchRadius - 0.6)));
+    const maxY = Math.min(SIZE_Y - 3, Math.ceil(worldToGridY(wy + scorchRadius + 0.6)));
+    const minZ = Math.max(2, Math.floor(worldToGridZ(wz - scorchRadius - 0.6)));
+    const maxZ = Math.min(SIZE_Z - 3, Math.ceil(worldToGridZ(wz + scorchRadius + 0.6)));
 
     const dirty = new Set();
     const destroyedPositions = [];
-    const scorchRadius = radius + 1.45;
 
     for (let y = minY; y <= maxY; y++) {
       const cy = gridToWorldY(y);
@@ -1101,6 +1158,7 @@ export function generateCave(seedString) {
 
     if (destroyedPositions.length > 0) {
       pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
+      smoothLocalRegion(minX, maxX, minY, maxY, minZ, maxZ, dirty);
     }
     rebuildDirtyChunks(dirty);
     return destroyedPositions;
@@ -1162,6 +1220,43 @@ export function generateCave(seedString) {
       pos.z - _n.z * footR
     );
     return d > VISUAL_MARGIN - 0.04;
+  }
+
+  /**
+   * Jump eligibility check: returns true if ANY terrain within 0.44m beneath the player's feet
+   * has a walkable slope (<= 65 deg, i.e., normal.y >= WALKABLE_NORMAL_Y).
+   * Only disallows jumping if no terrain is close underneath OR the only terrain underneath
+   * is steeper than the slide-off angle (> 65 deg).
+   */
+  const _jumpNorm = new THREE.Vector3();
+  const JUMP_OFFSETS = [
+    [0, 0],
+    [0.28, 0],
+    [-0.28, 0],
+    [0, 0.28],
+    [0, -0.28],
+  ];
+  function canJumpOffTerrain(pos) {
+    const maxProbeDepth = 0.44;
+    const step = 0.07;
+
+    for (let p = 0; p < JUMP_OFFSETS.length; p++) {
+      const px = pos.x + JUMP_OFFSETS[p][0];
+      const pz = pos.z + JUMP_OFFSETS[p][1];
+
+      for (let depth = 0.0; depth <= maxProbeDepth; depth += step) {
+        const py = pos.y - depth;
+        if (sampleDensity(px, py, pz) > VISUAL_MARGIN - 0.02) {
+          sampleAirNormal(px, py + 0.10, pz, _jumpNorm);
+          if (_jumpNorm.y >= WALKABLE_NORMAL_Y) {
+            return true;
+          }
+          // Hit a steep >65 deg surface on this column; check other columns around feet
+          break;
+        }
+      }
+    }
+    return false;
   }
 
   function resolvePlayerCapsule(pos, vel, wasGrounded) {
@@ -1342,6 +1437,7 @@ export function generateCave(seedString) {
     sampleAirNormal,
     pushPointOutOfTerrain,
     hasWalkableSupport,
+    canJumpOffTerrain,
     resolvePlayerCapsule,
     stepTorchProjectile,
     stepFireballProjectile,
