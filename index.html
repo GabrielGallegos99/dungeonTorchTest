@@ -21,6 +21,23 @@
   <!-- Minimal center reticle when pointer locked -->
   <div id="crosshair" class="hidden"></div>
 
+  <!-- Minimal pickup prompt when near a dropped torch -->
+  <div id="pickup-prompt" class="hidden">[E] Pick up Torch</div>
+
+  <!-- Minimal 2-slot item hotbar -->
+  <div id="hotbar" class="hidden">
+    <div id="slot-torch" class="slot active">
+      <span class="slot-key">1</span>
+      <span class="slot-name">Torch</span>
+      <span id="slot-torch-sub" class="slot-sub">Bright</span>
+    </div>
+    <div id="slot-dynamite" class="slot">
+      <span class="slot-key">2</span>
+      <span class="slot-name">Dynamite</span>
+      <span class="slot-sub">2s Fuse</span>
+    </div>
+  </div>
+
   <!-- Minimal top-left HUD once inside a cave -->
   <div id="hud" class="hidden">
     <div class="hud-row">
@@ -43,9 +60,11 @@
       <h2>Click Anywhere to Explore</h2>
       <p class="controls-hint">
         <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;•&nbsp;
-        <kbd>Mouse</kbd> Look &nbsp;•&nbsp;
-        <kbd>Shift</kbd> Walk Faster &nbsp;•&nbsp;
-        <kbd>Esc</kbd> Cursor
+        <kbd>Space</kbd> Jump &nbsp;•&nbsp;
+        <kbd>Shift</kbd> Faster<br />
+        <kbd>1</kbd><kbd>2</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch Item &nbsp;•&nbsp;
+        <kbd>LMB</kbd> Throw &nbsp;•&nbsp;
+        <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch
       </p>
       <div class="button-row">
         <button id="btn-resume" class="primary-btn" type="button">Resume</button>

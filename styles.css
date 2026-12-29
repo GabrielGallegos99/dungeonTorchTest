@@ -40,6 +40,81 @@ body {
   z-index: 10;
 }
 
+/* Torch Pickup Prompt */
+#pickup-prompt {
+  position: fixed;
+  top: 56%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: rgba(10, 10, 14, 0.78);
+  border: 1px solid rgba(255, 190, 110, 0.35);
+  color: #ffd8a6;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+/* Minimal 2-Slot Hotbar */
+#hotbar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.slot {
+  min-width: 96px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: rgba(10, 10, 14, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  position: relative;
+  opacity: 0.65;
+  transition: opacity 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.slot.active {
+  opacity: 1;
+  border-color: rgba(255, 178, 92, 0.75);
+  background: rgba(34, 22, 12, 0.82);
+  transform: translateY(-2px);
+}
+
+.slot.empty {
+  opacity: 0.4;
+}
+
+.slot-key {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #9e968b;
+}
+
+.slot-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4ece1;
+}
+
+.slot-sub {
+  font-size: 10px;
+  color: #b79c7e;
+}
+
 /* HUD */
 #hud {
   position: fixed;
