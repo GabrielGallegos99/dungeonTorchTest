@@ -67,6 +67,71 @@ scene.add(camera);
 const ambient = new THREE.HemisphereLight(0x161924, 0x070709, 0.12);
 scene.add(ambient);
 
+// --- Pickaxe Target Highlight Overlay (subtle glowing faces + edges of voxels that will be hit) ---
+const highlightGroup = new THREE.Group();
+highlightGroup.visible = false;
+highlightGroup.renderOrder = 2;
+
+const highlightFaceGeo = new THREE.BufferGeometry();
+const highlightFaceMat = new THREE.MeshBasicMaterial({
+  color: 0xffd28a,
+  transparent: true,
+  opacity: 0.14,
+  depthWrite: false,
+  side: THREE.FrontSide,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits: -2,
+});
+const highlightFaceMesh = new THREE.Mesh(highlightFaceGeo, highlightFaceMat);
+highlightGroup.add(highlightFaceMesh);
+
+const highlightEdgeGeo = new THREE.BufferGeometry();
+const highlightEdgeMat = new THREE.LineBasicMaterial({
+  color: 0xffe0a3,
+  transparent: true,
+  opacity: 0.62,
+  depthWrite: false,
+});
+const highlightEdgeLines = new THREE.LineSegments(highlightEdgeGeo, highlightEdgeMat);
+highlightGroup.add(highlightEdgeLines);
+scene.add(highlightGroup);
+
+let lastHighlightKey = '';
+let highlightTerrainVersion = 0;
+
+function clearMineHighlight() {
+  if (highlightGroup.visible) {
+    highlightGroup.visible = false;
+    lastHighlightKey = '';
+  }
+}
+
+function updateMineHighlight(target) {
+  if (!target || !target.cells || target.cells.length === 0 || !activeCave) {
+    clearMineHighlight();
+    return;
+  }
+
+  const key = `${highlightTerrainVersion}|${target.cells.map((c) => `${c[0]},${c[1]},${c[2]}`).join(';')}`;
+  if (key === lastHighlightKey && highlightGroup.visible) return;
+  lastHighlightKey = key;
+
+  const { facePositions, edgePositions } = activeCave.getCellsSurfaceHighlight(target.cells);
+  if (facePositions.length === 0) {
+    highlightGroup.visible = false;
+    return;
+  }
+
+  highlightFaceGeo.setAttribute('position', new THREE.Float32BufferAttribute(facePositions, 3));
+  highlightFaceGeo.computeBoundingSphere();
+
+  highlightEdgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3));
+  highlightEdgeGeo.computeBoundingSphere();
+
+  highlightGroup.visible = true;
+}
+
 // --- World Dynamic Entities ---
 const FIREBALL_BLAST_RADIUS = 2.78;
 const FIREBALL_PLAYER_RADIUS = 4.6;
@@ -148,6 +213,8 @@ function clearWorldEntities() {
   terrainOps.length = 0;
   pickedNaturalTorches.clear();
   syncedPeers.clear();
+  clearMineHighlight();
+  highlightTerrainVersion++;
 }
 
 function disposeActiveCave() {
@@ -301,6 +368,7 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
 
   if (activeCave) {
     const destroyed = activeCave.carveSphere(x, y, z, radius);
+    highlightTerrainVersion++;
     if (!silent) {
       activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
       applyExplosionToLocalPlayer(x, y, z);
@@ -325,6 +393,7 @@ function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
 
   const { affected, broken, primaryMat } = activeCave.mineVoxels(cells);
   if (affected.length === 0) return false;
+  highlightTerrainVersion++;
 
   appliedOpIds.add(opId);
   terrainOps.push({ op: 'm', oid: opId, cells });
@@ -825,8 +894,9 @@ function animate() {
   const elapsed = clock.elapsedTime;
 
   if (inGame && activeCave) {
-    // Progressively mesh distant chunks of the 3x mega-cave in the background (~18 chunks/frame)
+    // Progressively mesh distant chunks & guarantee chunks right around player are always built
     activeCave.buildNextChunks(18);
+    activeCave.ensureChunksNear(localPlayer.position, 2);
 
     localPlayer.update(dt, elapsed, activeCave);
     for (const rp of remotePlayers.values()) {
@@ -900,8 +970,10 @@ function animate() {
       const { origin, dir } = localPlayer.getAimRay();
       const target = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
       crosshair.classList.toggle('can-mine', Boolean(target));
+      updateMineHighlight(target);
     } else {
       crosshair.classList.remove('can-mine');
+      clearMineHighlight();
     }
 
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {

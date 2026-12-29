@@ -732,7 +732,7 @@ export function generateCave(seedString) {
   // Keep central spawn circle clear & open for all 4 players
   carveEllipsoid(centerX, spawnFloorY + 3.5, centerZ, 5.2, 4.5, 5.2, spawnFloorY);
 
-  // 6. Indestructible outer bedrock shell & initial floater cleanup
+  // 6. Indestructible outer bedrock shell, initial floater cleanup & crisp surface separation
   for (let y = 0; y < SIZE_Y; y++) {
     const yOff = y * SY_STRIDE;
     const yEdge = y <= 1 || y >= SIZE_Y - 2;
@@ -740,11 +740,14 @@ export function generateCave(seedString) {
       const yzOff = yOff + z * SIZE_X;
       const zEdge = z <= 1 || z >= SIZE_Z - 2;
       for (let x = 0; x < SIZE_X; x++) {
+        const i = yzOff + x;
         if (yEdge || zEdge || x <= 1 || x >= SIZE_X - 2) {
-          const i = yzOff + x;
           density[i] = 1.0;
           materialType[i] = MAT_BEDROCK;
           hp[i] = MAT_MAX_HP[MAT_BEDROCK];
+        } else if (Math.abs(density[i]) < 0.06) {
+          // Eliminate fuzzy near-zero phantom values so visual mesh and collision agree 100%
+          density[i] = density[i] > 0 ? 0.08 : -0.08;
         }
       }
     }
@@ -1076,6 +1079,131 @@ export function generateCave(seedString) {
     }
   }
 
+  /**
+   * Ensures every chunk within `chunkRadius` of world position `pos` is synchronously meshed
+   * so players can never outrun progressive chunk loading into invisible terrain.
+   */
+  function ensureChunksNear(pos, chunkRadius = 2) {
+    const pcx = Math.floor(worldToGridX(pos.x) / CHUNK_SIZE);
+    const pcz = Math.floor(worldToGridZ(pos.z) / CHUNK_SIZE);
+    for (let dz = -chunkRadius; dz <= chunkRadius; dz++) {
+      for (let dx = -chunkRadius; dx <= chunkRadius; dx++) {
+        ensureChunkBuilt(pcx + dx, pcz + dz);
+      }
+    }
+  }
+
+  /**
+   * Builds exact Surface Nets face triangle positions & perimeter edge segments
+   * for the set of solid voxels `cells` that the pickaxe will strike on the next swing.
+   */
+  function getCellsSurfaceHighlight(cells) {
+    const facePositions = [];
+    const edgePositions = [];
+    if (!Array.isArray(cells) || cells.length === 0) {
+      return { facePositions, edgePositions };
+    }
+
+    function addHighlightQuad(v0, v1, v2, v3) {
+      if (!v0 || !v1 || !v2 || !v3) return;
+
+      // Compute outward face normal to offset by 0.012m (prevents z-fighting cleanly)
+      const ux = v1[0] - v0[0], uy = v1[1] - v0[1], uz = v1[2] - v0[2];
+      const vx = v2[0] - v0[0], vy = v2[1] - v0[1], vz = v2[2] - v0[2];
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-5) return;
+      const off = 0.014 / len;
+      nx *= off; ny *= off; nz *= off;
+
+      const p0 = [v0[0] + nx, v0[1] + ny, v0[2] + nz];
+      const p1 = [v1[0] + nx, v1[1] + ny, v1[2] + nz];
+      const p2 = [v2[0] + nx, v2[1] + ny, v2[2] + nz];
+      const p3 = [v3[0] + nx, v3[1] + ny, v3[2] + nz];
+
+      // Match exact shorter-diagonal triangulation used in buildChunk
+      if (distSq3(v0, v2) <= distSq3(v1, v3)) {
+        facePositions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
+      } else {
+        facePositions.push(...p0, ...p1, ...p3, ...p1, ...p2, ...p3);
+      }
+
+      // Quad perimeter outline edges
+      edgePositions.push(
+        ...p0, ...p1,
+        ...p1, ...p2,
+        ...p2, ...p3,
+        ...p3, ...p0
+      );
+    }
+
+    for (const [x, y, z] of cells) {
+      if (!inInterior(x, y, z)) continue;
+      const ci = idx(x, y, z);
+      if (density[ci] <= 0) continue;
+
+      // Check all 6 cardinal neighbors for exposed air faces
+      // +X face
+      if (density[ci + 1] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x, y - 1, z - 1),
+          computeCellVertex(x, y,     z - 1),
+          computeCellVertex(x, y,     z    ),
+          computeCellVertex(x, y - 1, z    )
+        );
+      }
+      // -X face
+      if (density[ci - 1] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x - 1, y - 1, z - 1),
+          computeCellVertex(x - 1, y - 1, z    ),
+          computeCellVertex(x - 1, y,     z    ),
+          computeCellVertex(x - 1, y,     z - 1)
+        );
+      }
+      // +Y face
+      if (density[ci + SY_STRIDE] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x - 1, y, z - 1),
+          computeCellVertex(x - 1, y, z    ),
+          computeCellVertex(x,     y, z    ),
+          computeCellVertex(x,     y, z - 1)
+        );
+      }
+      // -Y face
+      if (density[ci - SY_STRIDE] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x - 1, y - 1, z - 1),
+          computeCellVertex(x,     y - 1, z - 1),
+          computeCellVertex(x,     y - 1, z    ),
+          computeCellVertex(x - 1, y - 1, z    )
+        );
+      }
+      // +Z face
+      if (density[ci + SIZE_X] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x - 1, y - 1, z),
+          computeCellVertex(x,     y - 1, z),
+          computeCellVertex(x,     y,     z),
+          computeCellVertex(x - 1, y,     z)
+        );
+      }
+      // -Z face
+      if (density[ci - SIZE_X] <= 0) {
+        addHighlightQuad(
+          computeCellVertex(x - 1, y - 1, z - 1),
+          computeCellVertex(x - 1, y,     z - 1),
+          computeCellVertex(x,     y,     z - 1),
+          computeCellVertex(x,     y - 1, z - 1)
+        );
+      }
+    }
+
+    return { facePositions, edgePositions };
+  }
+
   function rebuildDirtyChunks(dirtySet) {
     for (const cIdx of dirtySet) {
       const cz = Math.floor(cIdx / chunksX);
@@ -1377,7 +1505,7 @@ export function generateCave(seedString) {
   }
 
   const _lightNorm = new THREE.Vector3();
-  function pushPointOutOfTerrain(pos, clearance = 0.30) {
+  function pushPointOutOfTerrain(pos, clearance = 0.28) {
     for (let iter = 0; iter < 5; iter++) {
       sampleAirNormal(pos.x, pos.y, pos.z, _lightNorm);
       const d = sampleDensity(
@@ -1385,8 +1513,8 @@ export function generateCave(seedString) {
         pos.y - _lightNorm.y * clearance,
         pos.z - _lightNorm.z * clearance
       );
-      if (d > -0.04) {
-        pos.addScaledVector(_lightNorm, Math.min(0.22, (d + 0.04) * 0.36 + 0.02));
+      if (d > 0.0) {
+        pos.addScaledVector(_lightNorm, Math.min(0.22, d * 0.38 + 0.015));
       } else {
         break;
       }
@@ -1413,10 +1541,11 @@ export function generateCave(seedString) {
     spawnPoints.push({ pos: new THREE.Vector3(wx, wy, wz), yaw: yawToCenter });
   }
 
-  // --- Tight, Zero-Head-Clipping, Jitter-Free 65-Degree Slope Capsule Collision ---
+  // --- Exact Isosurface (0.0) Capsule Collision: ZERO ghost voxels / ZERO invisible colliders! ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
-  const VISUAL_MARGIN = -0.06;
+  // Exact 0.0 threshold matches the rendered Surface Nets isosurface so air (<= 0) is NEVER solid
+  const VISUAL_MARGIN = 0.0;
 
   function hasWalkableSupport(pos) {
     const footR = 0.38;
@@ -1427,7 +1556,7 @@ export function generateCave(seedString) {
       pos.y + footR - _n.y * footR - 0.08,
       pos.z - _n.z * footR
     );
-    return d > VISUAL_MARGIN - 0.04;
+    return d > -0.02;
   }
 
   const _jumpNorm = new THREE.Vector3();
@@ -1444,7 +1573,7 @@ export function generateCave(seedString) {
 
       for (let depth = 0.0; depth <= maxProbeDepth; depth += step) {
         const py = pos.y - depth;
-        if (sampleDensity(px, py, pz) > VISUAL_MARGIN - 0.02) {
+        if (sampleDensity(px, py, pz) > 0.0) {
           sampleAirNormal(px, py + 0.10, pz, _jumpNorm);
           if (_jumpNorm.y >= WALKABLE_NORMAL_Y) return true;
           break;
@@ -1458,9 +1587,10 @@ export function generateCave(seedString) {
     let grounded = false;
     let groundNormalY = 1.0;
 
+    // Generous head sphere (r=0.44) keeps camera out of walls without needing a negative density margin
     const upperSpheres = [
-      { yOff: 0.92, r: 0.40 },
-      { yOff: 1.50, r: 0.42 },
+      { yOff: 0.92, r: 0.41 },
+      { yOff: 1.50, r: 0.44 },
     ];
     for (let iter = 0; iter < 4; iter++) {
       for (const s of upperSpheres) {
@@ -1623,6 +1753,8 @@ export function generateCave(seedString) {
     spawnPoints,
     naturalTorches,
     buildNextChunks,
+    ensureChunksNear,
+    getCellsSurfaceHighlight,
     raycastMineCone,
     mineVoxels,
     carveSphere,
