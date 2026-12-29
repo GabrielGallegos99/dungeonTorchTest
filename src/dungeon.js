@@ -1264,7 +1264,86 @@ export function generateCave(seedString) {
     }
   }
 
-  // --- Exact Visual-Mesh Raycaster for Pickaxe ---
+  /**
+   * Returns true if solid voxel (x, y, z) has at least one exposed face adjacent to air.
+   */
+  function isExposedSolid(x, y, z) {
+    if (!inInterior(x, y, z)) return false;
+    const ci = idx(x, y, z);
+    if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) return false;
+    return (
+      density[ci + 1] <= 0 || density[ci - 1] <= 0 ||
+      density[ci + SIZE_X] <= 0 || density[ci - SIZE_X] <= 0 ||
+      density[ci + SY_STRIDE] <= 0 || density[ci - SY_STRIDE] <= 0
+    );
+  }
+
+  /**
+   * Checks whether the player at `origin` actually has direct line of sight to an exposed face
+   * of voxel (x, y, z) (so the pickaxe NEVER targets or breaks hidden voxels behind a wall!).
+   */
+  const _cardinalDirs = [
+    [1, 0, 0], [-1, 0, 0],
+    [0, 1, 0], [0, -1, 0],
+    [0, 0, 1], [0, 0, -1],
+  ];
+  function isVoxelVisibleFrom(x, y, z, origin) {
+    const ci = idx(x, y, z);
+    const wx = gridToWorldX(x);
+    const wy = gridToWorldY(y);
+    const wz = gridToWorldZ(z);
+
+    // Check every exposed cardinal face of (x, y, z)
+    for (let d = 0; d < 6; d++) {
+      const dx = _cardinalDirs[d][0];
+      const dy = _cardinalDirs[d][1];
+      const dz = _cardinalDirs[d][2];
+      const ni = ci + dx + dy * SY_STRIDE + dz * SIZE_X;
+      if (density[ni] > 0) continue; // not exposed on this side
+
+      // Point squarely inside the adjacent open-air cell just outside that exposed face
+      const fx = wx + dx * (VX * 0.82);
+      const fy = wy + dy * (VY * 0.82);
+      const fz = wz + dz * (VZ * 0.82);
+
+      // Must face toward the camera (dot(faceNormal, toCamera) > 0.02)
+      const toCamX = origin.x - fx;
+      const toCamY = origin.y - fy;
+      const toCamZ = origin.z - fz;
+      const dist = Math.hypot(toCamX, toCamY, toCamZ);
+      if (dist < 0.05) return true;
+      const dot = (dx * toCamX + dy * toCamY + dz * toCamZ) / dist;
+      if (dot <= 0.02) continue;
+
+      // March along line of sight from camera to the open-air face point
+      let occluded = false;
+      const steps = Math.max(3, Math.ceil(dist / 0.16));
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const sx = origin.x + (fx - origin.x) * t;
+        const sy = origin.y + (fy - origin.y) * t;
+        const sz = origin.z + (fz - origin.z) * t;
+        if (sampleDensity(sx, sy, sz) > 0.05) {
+          occluded = true;
+          break;
+        }
+      }
+      if (!occluded) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Returns the material ID directly underfoot at world pos (for subtle footstep sound variation).
+   */
+  function getMaterialUnderfoot(pos) {
+    const gx = Math.max(0, Math.min(SIZE_X - 1, Math.round(worldToGridX(pos.x))));
+    const gy = Math.max(0, Math.min(SIZE_Y - 1, Math.round(worldToGridY(pos.y - 0.32))));
+    const gz = Math.max(0, Math.min(SIZE_Z - 1, Math.round(worldToGridZ(pos.z))));
+    return materialType[idx(gx, gy, gz)];
+  }
+
+  // --- Exact Visual-Mesh Raycaster + Visible Touching-Neighbor Targeting ---
   const _raycaster = new THREE.Raycaster();
   const _nearbyMeshes = [];
 
@@ -1298,81 +1377,98 @@ export function generateCave(seedString) {
     const hit = hits[0];
     const p = hit.point;
     const fn = hit.face ? hit.face.normal : null;
-    const inX = fn ? (dir.x * 0.14 - fn.x * 0.24) : dir.x * 0.30;
-    const inY = fn ? (dir.y * 0.14 - fn.y * 0.24) : dir.y * 0.30;
-    const inZ = fn ? (dir.z * 0.14 - fn.z * 0.24) : dir.z * 0.30;
+    // Step slightly behind the struck visual triangle into the exact front voxel
+    const inX = fn ? -fn.x * 0.30 : dir.x * 0.28;
+    const inY = fn ? -fn.y * 0.28 : dir.y * 0.28;
+    const inZ = fn ? -fn.z * 0.30 : dir.z * 0.28;
 
-    const coneCenterX = p.x + inX;
-    const coneCenterY = p.y + inY;
-    const coneCenterZ = p.z + inZ;
+    const probeX = p.x + inX;
+    const probeY = p.y + inY;
+    const probeZ = p.z + inZ;
 
-    const gx0 = Math.round(worldToGridX(coneCenterX));
-    const gy0 = Math.round(worldToGridY(coneCenterY));
-    const gz0 = Math.round(worldToGridZ(coneCenterZ));
+    const gx0 = Math.round(worldToGridX(probeX));
+    const gy0 = Math.round(worldToGridY(probeY));
+    const gz0 = Math.round(worldToGridZ(probeZ));
 
-    const coneRadius = 0.78;
-    const candidates = [];
+    // 1. Locate the single exact primary visible exposed voxel under the crosshair
+    let primary = null;
+    let bestPrimaryDist = Infinity;
 
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
           const cx = gx0 + dx;
           const cy = gy0 + dy;
           const cz = gz0 + dz;
-          if (!inInterior(cx, cy, cz)) continue;
-          const ci = idx(cx, cy, cz);
-          if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
+          if (!isExposedSolid(cx, cy, cz)) continue;
+          if (!isVoxelVisibleFrom(cx, cy, cz, origin)) continue;
 
-          const distToCenter = Math.hypot(
-            gridToWorldX(cx) - coneCenterX,
-            gridToWorldY(cy) - coneCenterY,
-            gridToWorldZ(cz) - coneCenterZ
+          const d = Math.hypot(
+            gridToWorldX(cx) - probeX,
+            gridToWorldY(cy) - probeY,
+            gridToWorldZ(cz) - probeZ
           );
-          if (distToCenter > coneRadius) continue;
-
-          candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter, mat: materialType[ci] });
-        }
-      }
-    }
-
-    if (candidates.length === 0) {
-      let best = null;
-      let bestD = 1.4;
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          for (let dx = -2; dx <= 2; dx++) {
-            const cx = gx0 + dx, cy = gy0 + dy, cz = gz0 + dz;
-            if (!inInterior(cx, cy, cz)) continue;
-            const ci = idx(cx, cy, cz);
-            if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
-            const d = Math.hypot(gridToWorldX(cx) - p.x, gridToWorldY(cy) - p.y, gridToWorldZ(cz) - p.z);
-            if (d < bestD) {
-              bestD = d;
-              best = { gx: cx, gy: cy, gz: cz, d, mat: materialType[ci] };
-            }
+          if (d < bestPrimaryDist) {
+            bestPrimaryDist = d;
+            primary = { gx: cx, gy: cy, gz: cz, mat: materialType[idx(cx, cy, cz)] };
           }
         }
       }
-      if (best) candidates.push(best);
     }
 
-    if (candidates.length === 0) return null;
-    candidates.sort((a, b) => a.d - b.d);
+    if (!primary) return null;
 
-    // Metal Sheets ONLY break 1 single voxel at a time (4 hits each, much harder to dismantle!)
-    if (hit.object.userData.matId === MAT_METAL_SHEET || candidates[0].mat === MAT_METAL_SHEET) {
-      const metalTarget = candidates.find((c) => c.mat === MAT_METAL_SHEET) || candidates[0];
+    // Metal Sheet platforms strictly break 1 single voxel at a time
+    if (primary.mat === MAT_METAL_SHEET || hit.object.userData.matId === MAT_METAL_SHEET) {
       return {
-        cells: [[metalTarget.gx, metalTarget.gy, metalTarget.gz]],
+        cells: [[primary.gx, primary.gy, primary.gz]],
         hitPos: p.clone(),
       };
     }
 
-    // For normal Dirt/Stone/Iron cone swings, exclude Metal Sheets so they only ever break 1-at-a-time
-    const nonMetal = candidates.filter((c) => c.mat !== MAT_METAL_SHEET);
-    const chosen = (nonMetal.length > 0 ? nonMetal : candidates.slice(0, 1)).slice(0, 4);
+    // 2. Gather close TOUCHING neighbors of the primary voxel that are ALSO exposed & visible!
+    //    (Checks immediate 26-neighborhood touching primary, prioritizes face-touching neighbors
+    //     closest to hit.point, never includes hidden back-row voxels or Metal Sheets.)
+    const neighbors = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0 && dz === 0) continue;
+          const manhattan = Math.abs(dx) + Math.abs(dy) + Math.abs(dz);
+          // Only face-touching (1) or edge-touching (2) neighbors—skip far diagonal corners (3)
+          if (manhattan > 2) continue;
+
+          const cx = primary.gx + dx;
+          const cy = primary.gy + dy;
+          const cz = primary.gz + dz;
+          if (!isExposedSolid(cx, cy, cz)) continue;
+          const mat = materialType[idx(cx, cy, cz)];
+          if (mat === MAT_METAL_SHEET) continue;
+          if (!isVoxelVisibleFrom(cx, cy, cz, origin)) continue;
+
+          const d = Math.hypot(
+            gridToWorldX(cx) - p.x,
+            gridToWorldY(cy) - p.y,
+            gridToWorldZ(cz) - p.z
+          );
+          // Keep tightly clustered around the exact impact point
+          if (d > 1.05) continue;
+
+          // Slight preference for face-adjacent neighbors so groups stay compact and natural
+          neighbors.push({ gx: cx, gy: cy, gz: cz, score: d + (manhattan === 2 ? 0.14 : 0) });
+        }
+      }
+    }
+
+    neighbors.sort((a, b) => a.score - b.score);
+
+    const cells = [[primary.gx, primary.gy, primary.gz]];
+    for (let i = 0; i < Math.min(3, neighbors.length); i++) {
+      cells.push([neighbors[i].gx, neighbors[i].gy, neighbors[i].gz]);
+    }
+
     return {
-      cells: chosen.map((c) => [c.gx, c.gy, c.gz]),
+      cells,
       hitPos: p.clone(),
     };
   }
@@ -1755,6 +1851,7 @@ export function generateCave(seedString) {
     buildNextChunks,
     ensureChunksNear,
     getCellsSurfaceHighlight,
+    getMaterialUnderfoot,
     raycastMineCone,
     mineVoxels,
     carveSphere,

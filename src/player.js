@@ -36,6 +36,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
   let yaw = 0;
   let pitch = 0;
   let bobTimer = 0;
+  let lastStepIndex = 0;
   let landingDip = 0;
   let smoothEyeY = 4 + EYE_HEIGHT;
   let locked = false;
@@ -310,6 +311,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     yaw = initialYaw;
     pitch = 0;
     bobTimer = 0;
+    lastStepIndex = 0;
     landingDip = 0;
     smoothEyeY = vec3.y + EYE_HEIGHT;
     grounded = true;
@@ -432,6 +434,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
         grounded = false;
         coyoteTimer = 0;
         jumpLockTimer = 0.22;
+        callbacks.onJump?.();
       }
     }
 
@@ -487,10 +490,16 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
       smoothEyeY = targetEyeY;
     }
 
-    // 4. Head & viewmodel bobbing
+    // 4. Head & viewmodel bobbing + footstep cadence
     const actualHorizSpeed = Math.hypot(velocity.x, velocity.z);
-    if (grounded && actualHorizSpeed > 0.35) {
+    if (grounded && actualHorizSpeed > 0.55) {
       bobTimer += dt * (6.8 + actualHorizSpeed * 0.65);
+      const stepIndex = Math.floor((bobTimer + Math.PI * 0.5) / Math.PI);
+      if (stepIndex > lastStepIndex) {
+        lastStepIndex = stepIndex;
+        const underfootMat = cave ? cave.getMaterialUnderfoot(position) : undefined;
+        callbacks.onFootstep?.(underfootMat);
+      }
     }
     const bobScale = grounded ? Math.min(1, actualHorizSpeed / MOVE_SPEED) : 0;
     const headBob = Math.sin(bobTimer) * 0.036 * bobScale;

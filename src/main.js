@@ -4,6 +4,7 @@ import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { createTorch, createFireball, createExplosionEffect, createHitChipsEffect } from './torch.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
+import { createSoundEngine } from './audio.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -66,6 +67,8 @@ scene.add(camera);
 
 const ambient = new THREE.HemisphereLight(0x161924, 0x070709, 0.12);
 scene.add(ambient);
+
+const sound = createSoundEngine();
 
 // --- Pickaxe Target Highlight Overlay (subtle glowing faces + edges of voxels that will be hit) ---
 const highlightGroup = new THREE.Group();
@@ -293,7 +296,7 @@ function removeFireball(id) {
 
 let damageFlashTimer = null;
 
-function updateHealthUI(hp, maxHp, delta) {
+function updateHealthUI(hp, maxHp, delta, cause) {
   const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
   healthFill.style.width = `${pct}%`;
   healthValue.textContent = String(hp);
@@ -305,6 +308,11 @@ function updateHealthUI(hp, maxHp, delta) {
   healthFill.style.backgroundColor = `hsl(${Math.round(hue)}, 74%, 52%)`;
 
   if (delta < 0) {
+    if (cause === 'Fall damage') {
+      sound.playFallDamage();
+    } else {
+      sound.playGenericDamage();
+    }
     damageFlash.classList.add('active');
     clearTimeout(damageFlashTimer);
     damageFlashTimer = setTimeout(() => {
@@ -371,6 +379,12 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
     highlightTerrainVersion++;
     if (!silent) {
       activeEffects.push(createExplosionEffect(scene, x, y, z, destroyed));
+      const dist = Math.hypot(
+        localPlayer.position.x - x,
+        localPlayer.position.y + 0.85 - y,
+        localPlayer.position.z - z
+      );
+      sound.playFireballExplosion(dist);
       applyExplosionToLocalPlayer(x, y, z);
     }
     for (const t of droppedTorches.values()) {
@@ -415,6 +429,13 @@ function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
     const cz = hz !== undefined ? hz : affected[0].z;
     const chipCount = broken.length > 0 ? 8 + broken.length * 2 : 6;
     activeEffects.push(createHitChipsEffect(scene, cx, cy, cz, chipCount, chipColorForMaterial(primaryMat)));
+
+    const dist = Math.hypot(
+      localPlayer.position.x - cx,
+      localPlayer.position.y + 1.2 - cy,
+      localPlayer.position.z - cz
+    );
+    sound.playMaterialInteraction(primaryMat, broken.length > 0, dist);
   }
   return true;
 }
@@ -448,6 +469,12 @@ function updateHotbarUI({ hasTorch, selectedSlot }) {
 const localPlayer = createLocalPlayer(camera, canvas, {
   onInventoryChange: updateHotbarUI,
   onHealthChange: updateHealthUI,
+  onFootstep(mat) {
+    sound.playFootstep(mat);
+  },
+  onJump() {
+    sound.playJump();
+  },
   onDeath(cause) {
     deathCauseText.textContent = cause ? `Killed by ${cause.toLowerCase()}` : 'Fallen in the cave';
     updateOverlays();
@@ -465,6 +492,7 @@ const localPlayer = createLocalPlayer(camera, canvas, {
   onCastFireball(origin, vel) {
     const id = makeEntityId('fb');
     spawnFireball(id, origin, vel, true);
+    sound.playFireballShoot(0);
     net?.sendEvent({
       kind: 'fb_cast',
       fid: id,
@@ -588,6 +616,12 @@ function handleGameEvent(evt, senderId) {
     removeDroppedTorch(evt.tid);
   } else if (evt.kind === 'fb_cast') {
     remotePlayers.get(senderId)?.triggerSwing();
+    const castDist = Math.hypot(
+      localPlayer.position.x - evt.x,
+      localPlayer.position.y + 1.2 - evt.y,
+      localPlayer.position.z - evt.z
+    );
+    sound.playFireballShoot(castDist);
     spawnFireball(
       evt.fid,
       new THREE.Vector3(evt.x, evt.y, evt.z),
