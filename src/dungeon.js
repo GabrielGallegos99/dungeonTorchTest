@@ -93,6 +93,8 @@ export function generateCave(seedString) {
 
   const totalCells = SIZE_X * SIZE_Y * SIZE_Z;
   const density = new Float32Array(totalCells).fill(1.0);
+  // Smoothed invisible collision field used strictly for player movement (eliminates lip-catching!)
+  const collisionDensity = new Float32Array(totalCells).fill(1.0);
   // Base rock = Stone (~75%), with large Dirt pockets (~25%) and rare small Iron veins
   const materialType = new Uint8Array(totalCells).fill(MAT_STONE);
   const hp = new Uint8Array(totalCells).fill(MAT_MAX_HP[MAT_STONE]);
@@ -369,23 +371,23 @@ export function generateCave(seedString) {
   // Mix of 4 Colossal Mega-Caverns (3x bigger!), 5 Medium Halls, and 6 Small Cozy Caves
   const roomSpecs = [
     // 4 Colossal Caverns (huge vaulted POIs!)
-    { kind: 'colossal', rx: [16, 21], rz: [16, 21], ry: [12, 16], minY: 6.5,  maxY: 13.0, spacing: 32 },
+    { kind: 'colossal', rx: [16, 21], rz: [16, 21], ry: [12, 16], minY: 6.5, maxY: 13.0, spacing: 32 },
     { kind: 'colossal', rx: [15, 20], rz: [15, 20], ry: [12, 15], minY: 16.0, maxY: 22.0, spacing: 32 },
-    { kind: 'colossal', rx: [16, 21], rz: [15, 20], ry: [12, 16], minY: 9.0,  maxY: 17.0, spacing: 32 },
+    { kind: 'colossal', rx: [16, 21], rz: [15, 20], ry: [12, 16], minY: 9.0, maxY: 17.0, spacing: 32 },
     { kind: 'colossal', rx: [14, 19], rz: [14, 19], ry: [11, 15], minY: 20.0, maxY: 25.0, spacing: 30 },
     // 5 Medium Chambers
-    { kind: 'medium',   rx: [8, 12],  rz: [8, 12],  ry: [7, 10],  minY: 6.0,  maxY: 12.0, spacing: 22 },
-    { kind: 'medium',   rx: [8, 12],  rz: [8, 12],  ry: [7, 10],  minY: 15.0, maxY: 21.0, spacing: 22 },
-    { kind: 'medium',   rx: [8, 11],  rz: [8, 11],  ry: [7, 9],   minY: 22.0, maxY: 28.0, spacing: 22 },
-    { kind: 'medium',   rx: [9, 12],  rz: [8, 11],  ry: [7, 10],  minY: 11.0, maxY: 18.0, spacing: 22 },
-    { kind: 'medium',   rx: [8, 11],  rz: [8, 11],  ry: [7, 9],   minY: 7.0,  maxY: 14.0, spacing: 22 },
+    { kind: 'medium', rx: [8, 12], rz: [8, 12], ry: [7, 10], minY: 6.0, maxY: 12.0, spacing: 22 },
+    { kind: 'medium', rx: [8, 12], rz: [8, 12], ry: [7, 10], minY: 15.0, maxY: 21.0, spacing: 22 },
+    { kind: 'medium', rx: [8, 11], rz: [8, 11], ry: [7, 9], minY: 22.0, maxY: 28.0, spacing: 22 },
+    { kind: 'medium', rx: [9, 12], rz: [8, 11], ry: [7, 10], minY: 11.0, maxY: 18.0, spacing: 22 },
+    { kind: 'medium', rx: [8, 11], rz: [8, 11], ry: [7, 9], minY: 7.0, maxY: 14.0, spacing: 22 },
     // 6 Small Cozy Caves (intimate contrast!)
-    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 8.0,  maxY: 26.0, spacing: 15 },
-    { kind: 'small',    rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 6.0, maxY: 24.0, spacing: 15 },
-    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 12.0, maxY: 28.0, spacing: 15 },
-    { kind: 'small',    rx: [4.0, 5.5], rz: [4.0, 5.5], ry: [4.2, 5.5], minY: 7.0, maxY: 20.0, spacing: 15 },
-    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 14.0, maxY: 28.0, spacing: 15 },
-    { kind: 'small',    rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 8.0, maxY: 24.0, spacing: 15 },
+    { kind: 'small', rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 8.0, maxY: 26.0, spacing: 15 },
+    { kind: 'small', rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 6.0, maxY: 24.0, spacing: 15 },
+    { kind: 'small', rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 12.0, maxY: 28.0, spacing: 15 },
+    { kind: 'small', rx: [4.0, 5.5], rz: [4.0, 5.5], ry: [4.2, 5.5], minY: 7.0, maxY: 20.0, spacing: 15 },
+    { kind: 'small', rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 14.0, maxY: 28.0, spacing: 15 },
+    { kind: 'small', rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 8.0, maxY: 24.0, spacing: 15 },
   ];
 
   for (const spec of roomSpecs) {
@@ -797,8 +799,128 @@ export function generateCave(seedString) {
   }
   relaxCarvedArea(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3, null, null, true);
 
+  /**
+   * Updates the smoothed invisible `collisionDensity` field inside [x0..x1, y0..y1, z0..z1]:
+   *  - Averages terrain across 2 fast passes so sharp mined lips & tiny 1-voxel floor dimples
+   *    become silky continuous surfaces for player collision.
+   *  - Convex-safe (NEVER creates invisible ghost walls in open tunnels/doorways!).
+   *  - Preserves riveted Metal Sheet platforms and thin 1-voxel stone bridges solidly.
+   */
+  const _colScratch = new Float32Array(totalCells);
+
+  function updateCollisionField(x0, x1, y0, y1, z0, z1) {
+    const minX = Math.max(2, x0);
+    const maxX = Math.min(SIZE_X - 3, x1);
+    const minY = Math.max(2, y0);
+    const maxY = Math.min(SIZE_Y - 3, y1);
+    const minZ = Math.max(2, z0);
+    const maxZ = Math.min(SIZE_Z - 3, z1);
+
+    // Reset only the local dirty region from raw density (outer ring stays already-smoothed)
+    for (let y = minY; y <= maxY; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = minZ; z <= maxZ; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = minX; x <= maxX; x++) {
+          const i = yzOff + x;
+          collisionDensity[i] = density[i];
+        }
+      }
+    }
+
+    // 2 smooth averaging passes
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = minY; y <= maxY; y++) {
+        const yOff = y * SY_STRIDE;
+        for (let z = minZ; z <= maxZ; z++) {
+          const yzOff = yOff + z * SIZE_X;
+          for (let x = minX; x <= maxX; x++) {
+            const i = yzOff + x;
+            const raw = density[i];
+            const mat = materialType[i];
+
+            // Keep Bedrock and riveted Metal Sheet platforms crisp & unblurred
+            if (mat === MAT_BEDROCK || mat === MAT_METAL_SHEET) {
+              _colScratch[i] = raw;
+              continue;
+            }
+
+            // Skip deep interior solid rock / deep empty air far from surfaces for speed
+            const cur = collisionDensity[i];
+            const nx1 = collisionDensity[i + 1];
+            const nx0 = collisionDensity[i - 1];
+            const nz1 = collisionDensity[i + SIZE_X];
+            const nz0 = collisionDensity[i - SIZE_X];
+            const ny1 = collisionDensity[i + SY_STRIDE];
+            const ny0 = collisionDensity[i - SY_STRIDE];
+
+            if (
+              cur > 0.96 && nx1 > 0.96 && nx0 > 0.96 &&
+              nz1 > 0.96 && nz0 > 0.96 && ny1 > 0.96 && ny0 > 0.96
+            ) {
+              _colScratch[i] = cur;
+              continue;
+            }
+            if (
+              cur < -0.96 && nx1 < -0.96 && nx0 < -0.96 &&
+              nz1 < -0.96 && nz0 < -0.96 && ny1 < -0.96 && ny0 < -0.96
+            ) {
+              _colScratch[i] = cur;
+              continue;
+            }
+
+            const avg = (cur * 2.0 + nx1 + nx0 + nz1 + nz0 + ny1 + ny0) * 0.125;
+
+            if (raw <= 0) {
+              // Visually open air: ONLY bridge tiny 1-voxel floor dimples surrounded on >=3 sides
+              // by solid floor with rock underneath and air above; everywhere else stay strictly air
+              // so tunnels & doorways NEVER grow invisible ghost walls!
+              let horizSolid = 0;
+              if (density[i + 1] > 0) horizSolid++;
+              if (density[i - 1] > 0) horizSolid++;
+              if (density[i + SIZE_X] > 0) horizSolid++;
+              if (density[i - SIZE_X] > 0) horizSolid++;
+
+              const isTinyFloorDimple =
+                horizSolid >= 3 &&
+                density[i - SY_STRIDE] > 0 &&
+                density[i + SY_STRIDE] <= 0;
+
+              _colScratch[i] = isTinyFloorDimple ? Math.min(0.28, avg) : Math.min(-0.02, avg);
+            } else {
+              // Solid rock: protect thin 1-voxel stone bridges from blurring into air,
+              // while rounding protruding wall/floor lips smoothly!
+              const isThinBridge = density[i + SY_STRIDE] <= 0 && density[i - SY_STRIDE] <= 0;
+              if (isThinBridge) {
+                _colScratch[i] = Math.max(0.14, avg);
+              } else {
+                _colScratch[i] = avg;
+              }
+            }
+          }
+        }
+      }
+
+      // Copy pass results back into collisionDensity
+      for (let y = minY; y <= maxY; y++) {
+        const yOff = y * SY_STRIDE;
+        for (let z = minZ; z <= maxZ; z++) {
+          const yzOff = yOff + z * SIZE_X;
+          for (let x = minX; x <= maxX; x++) {
+            const i = yzOff + x;
+            collisionDensity[i] = _colScratch[i];
+          }
+        }
+      }
+    }
+  }
+
+  // Build initial smoothed invisible collision field for the whole cave
+  collisionDensity.set(density);
+  updateCollisionField(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3);
+
   // --- Continuous Density Sampling & Analytic Surface Normal ---
-  function sampleDensity(wx, wy, wz) {
+  function sampleField(field, wx, wy, wz) {
     const gx = worldToGridX(wx);
     const gy = worldToGridY(wy);
     const gz = worldToGridZ(wz);
@@ -819,10 +941,10 @@ export function generateCave(seedString) {
     const i001 = i000 + SIZE_X;
     const i011 = i010 + SIZE_X;
 
-    const c00 = density[i000] + (density[i000 + 1] - density[i000]) * fx;
-    const c10 = density[i010] + (density[i010 + 1] - density[i010]) * fx;
-    const c01 = density[i001] + (density[i001 + 1] - density[i001]) * fx;
-    const c11 = density[i011] + (density[i011 + 1] - density[i011]) * fx;
+    const c00 = field[i000] + (field[i000 + 1] - field[i000]) * fx;
+    const c10 = field[i010] + (field[i010 + 1] - field[i010]) * fx;
+    const c01 = field[i001] + (field[i001 + 1] - field[i001]) * fx;
+    const c11 = field[i011] + (field[i011 + 1] - field[i011]) * fx;
 
     const c0 = c00 + (c10 - c00) * fy;
     const c1 = c01 + (c11 - c01) * fy;
@@ -830,16 +952,32 @@ export function generateCave(seedString) {
     return c0 + (c1 - c0) * fz;
   }
 
-  function sampleAirNormal(wx, wy, wz, out = new THREE.Vector3()) {
-    const eps = 0.18;
-    const nx = sampleDensity(wx - eps, wy, wz) - sampleDensity(wx + eps, wy, wz);
-    const ny = sampleDensity(wx, wy - eps, wz) - sampleDensity(wx, wy + eps, wz);
-    const nz = sampleDensity(wx, wy, wz - eps) - sampleDensity(wx, wy, wz + eps);
+  function sampleDensity(wx, wy, wz) {
+    return sampleField(density, wx, wy, wz);
+  }
+
+  function sampleCollisionDensity(wx, wy, wz) {
+    return sampleField(collisionDensity, wx, wy, wz);
+  }
+
+  function sampleFieldNormal(field, wx, wy, wz, eps, out = new THREE.Vector3()) {
+    const nx = sampleField(field, wx - eps, wy, wz) - sampleField(field, wx + eps, wy, wz);
+    const ny = sampleField(field, wx, wy - eps, wz) - sampleField(field, wx, wy + eps, wz);
+    const nz = sampleField(field, wx, wy, wz - eps) - sampleField(field, wx, wy, wz + eps);
     out.set(nx, ny, nz);
     const len = out.length();
     if (len > 1e-5) out.divideScalar(len);
     else out.set(0, 1, 0);
     return out;
+  }
+
+  function sampleAirNormal(wx, wy, wz, out = new THREE.Vector3()) {
+    return sampleFieldNormal(density, wx, wy, wz, 0.18, out);
+  }
+
+  function sampleCollisionNormal(wx, wy, wz, out = new THREE.Vector3()) {
+    // Slightly wider gradient step (0.24m) yields silky smooth, lip-free slide normals!
+    return sampleFieldNormal(collisionDensity, wx, wy, wz, 0.24, out);
   }
 
   // --- Chunked Per-Material Surface Nets Mesher (Progressive Background Build!) ---
@@ -1107,9 +1245,9 @@ export function generateCave(seedString) {
             const dx = density[ci + 1] > 0;
             if (d0 !== dx) {
               const v0 = getVert(x, y - 1, z - 1);
-              const v1 = getVert(x, y,     z - 1);
-              const v2 = getVert(x, y,     z    );
-              const v3 = getVert(x, y - 1, z    );
+              const v1 = getVert(x, y, z - 1);
+              const v2 = getVert(x, y, z);
+              const v3 = getVert(x, y - 1, z);
               if (d0) pushQuad(v0, v1, v2, v3, x, y, z);
               else pushQuad(v0, v3, v2, v1, x + 1, y, z);
             }
@@ -1119,9 +1257,9 @@ export function generateCave(seedString) {
             const dy = density[ci + SY_STRIDE] > 0;
             if (d0 !== dy) {
               const v0 = getVert(x - 1, y, z - 1);
-              const v1 = getVert(x - 1, y, z    );
-              const v2 = getVert(x,     y, z    );
-              const v3 = getVert(x,     y, z - 1);
+              const v1 = getVert(x - 1, y, z);
+              const v2 = getVert(x, y, z);
+              const v3 = getVert(x, y, z - 1);
               if (d0) pushQuad(v0, v1, v2, v3, x, y, z);
               else pushQuad(v0, v3, v2, v1, x, y + 1, z);
             }
@@ -1131,9 +1269,9 @@ export function generateCave(seedString) {
             const dz = density[ci + SIZE_X] > 0;
             if (d0 !== dz) {
               const v0 = getVert(x - 1, y - 1, z);
-              const v1 = getVert(x,     y - 1, z);
-              const v2 = getVert(x,     y,     z);
-              const v3 = getVert(x - 1, y,     z);
+              const v1 = getVert(x, y - 1, z);
+              const v2 = getVert(x, y, z);
+              const v3 = getVert(x - 1, y, z);
               if (d0) pushQuad(v0, v1, v2, v3, x, y, z);
               else pushQuad(v0, v3, v2, v1, x, y, z + 1);
             }
@@ -1242,49 +1380,49 @@ export function generateCave(seedString) {
       if (density[ci + 1] <= 0) {
         addHighlightQuad(
           getHighlightVert(x, y - 1, z - 1),
-          getHighlightVert(x, y,     z - 1),
-          getHighlightVert(x, y,     z    ),
-          getHighlightVert(x, y - 1, z    )
+          getHighlightVert(x, y, z - 1),
+          getHighlightVert(x, y, z),
+          getHighlightVert(x, y - 1, z)
         );
       }
       if (density[ci - 1] <= 0) {
         addHighlightQuad(
           getHighlightVert(x - 1, y - 1, z - 1),
-          getHighlightVert(x - 1, y - 1, z    ),
-          getHighlightVert(x - 1, y,     z    ),
-          getHighlightVert(x - 1, y,     z - 1)
+          getHighlightVert(x - 1, y - 1, z),
+          getHighlightVert(x - 1, y, z),
+          getHighlightVert(x - 1, y, z - 1)
         );
       }
       if (density[ci + SY_STRIDE] <= 0) {
         addHighlightQuad(
           getHighlightVert(x - 1, y, z - 1),
-          getHighlightVert(x - 1, y, z    ),
-          getHighlightVert(x,     y, z    ),
-          getHighlightVert(x,     y, z - 1)
+          getHighlightVert(x - 1, y, z),
+          getHighlightVert(x, y, z),
+          getHighlightVert(x, y, z - 1)
         );
       }
       if (density[ci - SY_STRIDE] <= 0) {
         addHighlightQuad(
           getHighlightVert(x - 1, y - 1, z - 1),
-          getHighlightVert(x,     y - 1, z - 1),
-          getHighlightVert(x,     y - 1, z    ),
-          getHighlightVert(x - 1, y - 1, z    )
+          getHighlightVert(x, y - 1, z - 1),
+          getHighlightVert(x, y - 1, z),
+          getHighlightVert(x - 1, y - 1, z)
         );
       }
       if (density[ci + SIZE_X] <= 0) {
         addHighlightQuad(
           getHighlightVert(x - 1, y - 1, z),
-          getHighlightVert(x,     y - 1, z),
-          getHighlightVert(x,     y,     z),
-          getHighlightVert(x - 1, y,     z)
+          getHighlightVert(x, y - 1, z),
+          getHighlightVert(x, y, z),
+          getHighlightVert(x - 1, y, z)
         );
       }
       if (density[ci - SIZE_X] <= 0) {
         addHighlightQuad(
           getHighlightVert(x - 1, y - 1, z - 1),
-          getHighlightVert(x - 1, y,     z - 1),
-          getHighlightVert(x,     y,     z - 1),
-          getHighlightVert(x,     y - 1, z - 1)
+          getHighlightVert(x - 1, y, z - 1),
+          getHighlightVert(x, y, z - 1),
+          getHighlightVert(x, y - 1, z - 1)
         );
       }
     }
@@ -1586,6 +1724,7 @@ export function generateCave(seedString) {
     const broken = [];
     let primaryMat = MAT_STONE;
     let firstMatSet = false;
+    let minX = SIZE_X, maxX = 0, minY = SIZE_Y, maxY = 0, minZ = SIZE_Z, maxZ = 0;
 
     for (let k = 0; k + 3 < flatDeltas.length; k += 4) {
       const i = flatDeltas[k];
@@ -1611,6 +1750,10 @@ export function generateCave(seedString) {
       const x = rem - z * SIZE_X;
       markChunksAround(dirty, x, z);
 
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+
       if (wasSolid && newDens <= 0) {
         broken.push({
           x: gridToWorldX(x),
@@ -1621,6 +1764,9 @@ export function generateCave(seedString) {
       }
     }
 
+    if (minX <= maxX) {
+      updateCollisionField(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2);
+    }
     rebuildDirtyChunks(dirty);
     return { broken, primaryMat };
   }
@@ -1689,6 +1835,7 @@ export function generateCave(seedString) {
 
     if (broken.length > 0) {
       relaxCarvedArea(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty, touched, false);
+      updateCollisionField(minX - 3, maxX + 3, minY - 3, maxY + 3, minZ - 3, maxZ + 3);
     }
     rebuildDirtyChunks(dirty);
     return { affected, broken, primaryMat, deltas: encodeCellDeltas(touched) };
@@ -1761,6 +1908,7 @@ export function generateCave(seedString) {
 
     if (destroyed.length > 0) {
       relaxCarvedArea(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, touched, false);
+      updateCollisionField(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2);
     }
     rebuildDirtyChunks(dirty);
     return { destroyed, deltas: encodeCellDeltas(touched) };
@@ -1803,17 +1951,16 @@ export function generateCave(seedString) {
     spawnPoints.push({ pos: new THREE.Vector3(wx, wy, wz), yaw: yawToCenter });
   }
 
-  // --- Exact Isosurface (0.0) Capsule Collision: ZERO ghost voxels / ZERO invisible colliders! ---
+  // --- Smoothed Invisible Collision-Net Capsule Collision (Lip-Free & Ghost-Free!) ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
-  // Exact 0.0 threshold matches the rendered Surface Nets isosurface so air (<= 0) is NEVER solid
   const VISUAL_MARGIN = 0.0;
 
   function hasWalkableSupport(pos) {
     const footR = 0.38;
-    sampleAirNormal(pos.x, pos.y + footR, pos.z, _n);
+    sampleCollisionNormal(pos.x, pos.y + footR, pos.z, _n);
     if (_n.y < WALKABLE_NORMAL_Y) return false;
-    const d = sampleDensity(
+    const d = sampleCollisionDensity(
       pos.x - _n.x * footR,
       pos.y + footR - _n.y * footR - 0.08,
       pos.z - _n.z * footR
@@ -1835,8 +1982,8 @@ export function generateCave(seedString) {
 
       for (let depth = 0.0; depth <= maxProbeDepth; depth += step) {
         const py = pos.y - depth;
-        if (sampleDensity(px, py, pz) > 0.0) {
-          sampleAirNormal(px, py + 0.10, pz, _jumpNorm);
+        if (sampleCollisionDensity(px, py, pz) > 0.0) {
+          sampleCollisionNormal(px, py + 0.10, pz, _jumpNorm);
           if (_jumpNorm.y >= WALKABLE_NORMAL_Y) return true;
           break;
         }
@@ -1849,7 +1996,7 @@ export function generateCave(seedString) {
     let grounded = false;
     let groundNormalY = 1.0;
 
-    // Generous head sphere (r=0.44) keeps camera out of walls without needing a negative density margin
+    // 1. Torso & Head spheres collide against smoothed invisible collision field
     const upperSpheres = [
       { yOff: 0.92, r: 0.41 },
       { yOff: 1.50, r: 0.44 },
@@ -1857,8 +2004,8 @@ export function generateCave(seedString) {
     for (let iter = 0; iter < 4; iter++) {
       for (const s of upperSpheres) {
         _sc.set(pos.x, pos.y + s.yOff, pos.z);
-        sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
-        const pen = sampleDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r) - VISUAL_MARGIN;
+        sampleCollisionNormal(_sc.x, _sc.y, _sc.z, _n);
+        const pen = sampleCollisionDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r) - VISUAL_MARGIN;
         if (pen > 0.002) {
           const push = Math.min(0.18, pen * 0.38);
           pos.addScaledVector(_n, push);
@@ -1872,11 +2019,12 @@ export function generateCave(seedString) {
       }
     }
 
+    // 2. Foot sphere glides smoothly over averaged floor dimples & rounded rock lips
     const footR = 0.38;
     for (let iter = 0; iter < 4; iter++) {
       _sc.set(pos.x, pos.y + footR, pos.z);
-      sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
-      const pen = sampleDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR) - VISUAL_MARGIN;
+      sampleCollisionNormal(_sc.x, _sc.y, _sc.z, _n);
+      const pen = sampleCollisionDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR) - VISUAL_MARGIN;
 
       if (pen > 0.002) {
         const push = Math.min(0.18, pen * 0.38);
@@ -1904,12 +2052,13 @@ export function generateCave(seedString) {
       }
     }
 
+    // 3. Smooth downhill ground-snap along the averaged collision surface
     const horizSpeed = Math.hypot(vel.x, vel.z);
     if (!grounded && wasGrounded && vel.y <= 0.15 && horizSpeed > 0.06) {
       const maxSnap = 0.22;
-      sampleAirNormal(pos.x, pos.y + footR, pos.z, _n);
+      sampleCollisionNormal(pos.x, pos.y + footR, pos.z, _n);
       if (_n.y >= WALKABLE_NORMAL_Y) {
-        const footAt = (y) => sampleDensity(
+        const footAt = (y) => sampleCollisionDensity(
           pos.x - _n.x * footR,
           y + footR - _n.y * footR,
           pos.z - _n.z * footR
