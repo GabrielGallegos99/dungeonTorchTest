@@ -264,7 +264,15 @@ export function generateCave(seedString) {
     }
   }
 
-  function pruneTinyFloaters(x0, x1, y0, y1, z0, z1, dirtySet = null, strictDisconnectedOnly = false) {
+  /**
+   * Smoothly bevels and settles terrain around newly mined or blasted voxels:
+   *  - Dissolves sharp jagged Dirt/Stone teeth/fins with >= 4 exposed air faces (out of 6)
+   *    so protruding spikes never hang up adjacent terrain or snag player movement.
+   *  - Gently tapers density of surviving 2- and 3-air-face Dirt/Stone corner lips
+   *    (sign-preserving: never collapses flat walls!) so both visuals and collision
+   *    flow into smooth walkable slopes.
+   */
+  function relaxCarvedArea(x0, x1, y0, y1, z0, z1, dirtySet) {
     const minX = Math.max(2, x0);
     const maxX = Math.min(SIZE_X - 3, x1);
     const minY = Math.max(2, y0);
@@ -272,9 +280,10 @@ export function generateCave(seedString) {
     const minZ = Math.max(2, z0);
     const maxZ = Math.min(SIZE_Z - 3, z1);
 
-    const passes = strictDisconnectedOnly ? 1 : 2;
-    for (let pass = 0; pass < passes; pass++) {
-      const toRemove = [];
+    // Pass 1: Erode sharp protruding spikes/fins (>= 4 air neighbors) in Dirt/Stone
+    //         and completely disconnected 0-neighbor specks in Iron/Metal
+    for (let pass = 0; pass < 2; pass++) {
+      const toErode = [];
       for (let y = minY; y <= maxY; y++) {
         const yOff = y * SY_STRIDE;
         for (let z = minZ; z <= maxZ; z++) {
@@ -282,29 +291,61 @@ export function generateCave(seedString) {
           for (let x = minX; x <= maxX; x++) {
             const i = yzOff + x;
             if (density[i] <= 0) continue;
-
-            let solidNeighbors = 0;
-            if (density[i + 1] > 0) solidNeighbors++;
-            if (density[i - 1] > 0) solidNeighbors++;
-            if (density[i + SIZE_X] > 0) solidNeighbors++;
-            if (density[i - SIZE_X] > 0) solidNeighbors++;
-            if (density[i + SY_STRIDE] > 0) solidNeighbors++;
-            if (density[i - SY_STRIDE] > 0) solidNeighbors++;
-
             const mat = materialType[i];
-            const threshold =
-              (strictDisconnectedOnly || mat === MAT_IRON || mat === MAT_METAL_SHEET) ? 0 : 1;
-            if (solidNeighbors <= threshold) {
-              toRemove.push([x, z, i]);
+            if (mat === MAT_BEDROCK) continue;
+
+            let airNeighbors = 0;
+            if (density[i + 1] <= 0) airNeighbors++;
+            if (density[i - 1] <= 0) airNeighbors++;
+            if (density[i + SIZE_X] <= 0) airNeighbors++;
+            if (density[i - SIZE_X] <= 0) airNeighbors++;
+            if (density[i + SY_STRIDE] <= 0) airNeighbors++;
+            if (density[i - SY_STRIDE] <= 0) airNeighbors++;
+
+            if (mat === MAT_IRON || mat === MAT_METAL_SHEET) {
+              if (airNeighbors === 6) toErode.push([x, z, i]);
+            } else if (airNeighbors >= 4) {
+              toErode.push([x, z, i]);
             }
           }
         }
       }
-      if (toRemove.length === 0) break;
-      for (const [x, z, i] of toRemove) {
-        density[i] = -0.35;
+      if (toErode.length === 0) break;
+      for (const [x, z, i] of toErode) {
+        density[i] = -0.32;
         hp[i] = 0;
         if (dirtySet) markChunksAround(dirtySet, x, z);
+      }
+    }
+
+    // Pass 2: Sign-preserving bevel on surviving Dirt/Stone corner lips (2 or 3 air faces)
+    //         so adjacent higher voxels slope down smoothly instead of forming sharp steps!
+    for (let y = minY; y <= maxY; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = minZ; z <= maxZ; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = minX; x <= maxX; x++) {
+          const i = yzOff + x;
+          if (density[i] <= 0) continue;
+          const mat = materialType[i];
+          if (mat !== MAT_DIRT && mat !== MAT_STONE) continue;
+
+          let airNeighbors = 0;
+          if (density[i + 1] <= 0) airNeighbors++;
+          if (density[i - 1] <= 0) airNeighbors++;
+          if (density[i + SIZE_X] <= 0) airNeighbors++;
+          if (density[i - SIZE_X] <= 0) airNeighbors++;
+          if (density[i + SY_STRIDE] <= 0) airNeighbors++;
+          if (density[i - SY_STRIDE] <= 0) airNeighbors++;
+
+          if (airNeighbors === 3 && density[i] > 0.24) {
+            density[i] = 0.24;
+            if (dirtySet) markChunksAround(dirtySet, x, z);
+          } else if (airNeighbors === 2 && density[i] > 0.52) {
+            density[i] = 0.52;
+            if (dirtySet) markChunksAround(dirtySet, x, z);
+          }
+        }
       }
     }
   }
@@ -752,7 +793,7 @@ export function generateCave(seedString) {
       }
     }
   }
-  pruneTinyFloaters(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3);
+  relaxCarvedArea(2, SIZE_X - 3, 2, SIZE_Y - 3, 2, SIZE_Z - 3, null);
 
   // --- Continuous Density Sampling & Analytic Surface Normal ---
   function sampleDensity(wx, wy, wz) {
@@ -867,7 +908,7 @@ export function generateCave(seedString) {
     const hasMetal =
       materialType[i0] === MAT_METAL_SHEET || materialType[i1] === MAT_METAL_SHEET ||
       materialType[i2] === MAT_METAL_SHEET || materialType[i3] === MAT_METAL_SHEET;
-    const amp = hasMetal ? 0.0 : 0.016;
+    const amp = hasMetal ? 0.0 : 0.012;
 
     const nx = amp ? cellNoise(cx, cy, cz, seed + 41) * amp : 0;
     const ny = amp ? cellNoise(cx, cy, cz, seed + 53) * (amp * 0.8) : 0;
@@ -877,6 +918,35 @@ export function generateCave(seedString) {
       gridToWorldX(cx + lx) + nx,
       gridToWorldY(cy + ly) + ny,
       gridToWorldZ(cz + lz) + nz,
+      hasMetal ? 1 : 0, // Flag: index 3 = 1 keeps Metal Sheets crisp & un-relaxed
+    ];
+  }
+
+  /**
+   * Computes a Laplacian-relaxed Surface Nets vertex by blending each organic dual-cell vertex
+   * 36% toward the average of its adjacent 6 cardinal surface dual-cell vertices.
+   * Eliminates sharp diagonal bowtie pinches & raised fins seamlessly across chunk boundaries!
+   */
+  function relaxDualVertex(cx, cy, cz, getRawVert) {
+    const base = getRawVert(cx, cy, cz);
+    if (!base) return null;
+    if (base[3] === 1) return base; // Keep riveted Metal Sheet decks dead-flat & crisp
+
+    let ax = 0, ay = 0, az = 0, count = 0;
+    const n0 = getRawVert(cx + 1, cy, cz); if (n0) { ax += n0[0]; ay += n0[1]; az += n0[2]; count++; }
+    const n1 = getRawVert(cx - 1, cy, cz); if (n1) { ax += n1[0]; ay += n1[1]; az += n1[2]; count++; }
+    const n2 = getRawVert(cx, cy + 1, cz); if (n2) { ax += n2[0]; ay += n2[1]; az += n2[2]; count++; }
+    const n3 = getRawVert(cx, cy - 1, cz); if (n3) { ax += n3[0]; ay += n3[1]; az += n3[2]; count++; }
+    const n4 = getRawVert(cx, cy, cz + 1); if (n4) { ax += n4[0]; ay += n4[1]; az += n4[2]; count++; }
+    const n5 = getRawVert(cx, cy, cz - 1); if (n5) { ax += n5[0]; ay += n5[1]; az += n5[2]; count++; }
+
+    if (count === 0) return base;
+    const w = 0.36;
+    const inv = 1 / count;
+    return [
+      base[0] * (1 - w) + (ax * inv) * w,
+      base[1] * (1 - w) + (ay * inv) * w,
+      base[2] * (1 - w) + (az * inv) * w,
     ];
   }
 
@@ -936,6 +1006,26 @@ export function generateCave(seedString) {
     const xEnd = Math.min(SIZE_X - 2, (chunkX + 1) * CHUNK_SIZE - 1);
     const zEnd = Math.min(SIZE_Z - 2, (chunkZ + 1) * CHUNK_SIZE - 1);
 
+    // Raw vertex cache extends 1 cell wider on each side so Laplacian relaxation stitches seamlessly across chunks
+    const rxMin = xStart - 2;
+    const rzMin = zStart - 2;
+    const rSpanX = (xEnd + 1) - rxMin + 1;
+    const rSpanZ = (zEnd + 1) - rzMin + 1;
+    const rawCache = new Array(rSpanX * (SIZE_Y - 1) * rSpanZ);
+
+    function getRawVert(cx, cy, cz) {
+      if (cx < rxMin || cx > xEnd + 1 || cy < 0 || cy >= SIZE_Y - 1 || cz < rzMin || cz > zEnd + 1) {
+        return computeCellVertex(cx, cy, cz);
+      }
+      const k = (cy * rSpanZ + (cz - rzMin)) * rSpanX + (cx - rxMin);
+      let v = rawCache[k];
+      if (v === undefined) {
+        v = computeCellVertex(cx, cy, cz);
+        rawCache[k] = v;
+      }
+      return v;
+    }
+
     const cxMin = xStart - 1;
     const czMin = zStart - 1;
     const spanX = xEnd - cxMin + 1;
@@ -946,7 +1036,7 @@ export function generateCave(seedString) {
       const k = (cy * spanZ + (cz - czMin)) * spanX + (cx - cxMin);
       let v = vertCache[k];
       if (v === undefined) {
-        v = computeCellVertex(cx, cy, cz);
+        v = relaxDualVertex(cx, cy, cz, getRawVert);
         vertCache[k] = v;
       }
       return v;
@@ -1139,64 +1229,60 @@ export function generateCave(seedString) {
       );
     }
 
+    // Use the exact same Laplacian-relaxed vertices as buildChunk so the highlight hugs every smoothed face!
+    const getHighlightVert = (cx, cy, cz) => relaxDualVertex(cx, cy, cz, computeCellVertex);
+
     for (const [x, y, z] of cells) {
       if (!inInterior(x, y, z)) continue;
       const ci = idx(x, y, z);
       if (density[ci] <= 0) continue;
 
-      // Check all 6 cardinal neighbors for exposed air faces
-      // +X face
       if (density[ci + 1] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x, y - 1, z - 1),
-          computeCellVertex(x, y,     z - 1),
-          computeCellVertex(x, y,     z    ),
-          computeCellVertex(x, y - 1, z    )
+          getHighlightVert(x, y - 1, z - 1),
+          getHighlightVert(x, y,     z - 1),
+          getHighlightVert(x, y,     z    ),
+          getHighlightVert(x, y - 1, z    )
         );
       }
-      // -X face
       if (density[ci - 1] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x - 1, y - 1, z - 1),
-          computeCellVertex(x - 1, y - 1, z    ),
-          computeCellVertex(x - 1, y,     z    ),
-          computeCellVertex(x - 1, y,     z - 1)
+          getHighlightVert(x - 1, y - 1, z - 1),
+          getHighlightVert(x - 1, y - 1, z    ),
+          getHighlightVert(x - 1, y,     z    ),
+          getHighlightVert(x - 1, y,     z - 1)
         );
       }
-      // +Y face
       if (density[ci + SY_STRIDE] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x - 1, y, z - 1),
-          computeCellVertex(x - 1, y, z    ),
-          computeCellVertex(x,     y, z    ),
-          computeCellVertex(x,     y, z - 1)
+          getHighlightVert(x - 1, y, z - 1),
+          getHighlightVert(x - 1, y, z    ),
+          getHighlightVert(x,     y, z    ),
+          getHighlightVert(x,     y, z - 1)
         );
       }
-      // -Y face
       if (density[ci - SY_STRIDE] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x - 1, y - 1, z - 1),
-          computeCellVertex(x,     y - 1, z - 1),
-          computeCellVertex(x,     y - 1, z    ),
-          computeCellVertex(x - 1, y - 1, z    )
+          getHighlightVert(x - 1, y - 1, z - 1),
+          getHighlightVert(x,     y - 1, z - 1),
+          getHighlightVert(x,     y - 1, z    ),
+          getHighlightVert(x - 1, y - 1, z    )
         );
       }
-      // +Z face
       if (density[ci + SIZE_X] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x - 1, y - 1, z),
-          computeCellVertex(x,     y - 1, z),
-          computeCellVertex(x,     y,     z),
-          computeCellVertex(x - 1, y,     z)
+          getHighlightVert(x - 1, y - 1, z),
+          getHighlightVert(x,     y - 1, z),
+          getHighlightVert(x,     y,     z),
+          getHighlightVert(x - 1, y,     z)
         );
       }
-      // -Z face
       if (density[ci - SIZE_X] <= 0) {
         addHighlightQuad(
-          computeCellVertex(x - 1, y - 1, z - 1),
-          computeCellVertex(x - 1, y,     z - 1),
-          computeCellVertex(x,     y,     z - 1),
-          computeCellVertex(x,     y - 1, z - 1)
+          getHighlightVert(x - 1, y - 1, z - 1),
+          getHighlightVert(x - 1, y,     z - 1),
+          getHighlightVert(x,     y,     z - 1),
+          getHighlightVert(x,     y - 1, z - 1)
         );
       }
     }
@@ -1212,16 +1298,17 @@ export function generateCave(seedString) {
     }
   }
 
+  // Border width = 2 accounts for 1-ring Laplacian vertex relaxation across chunk edges
   function markChunksAround(dirtySet, gx, gz) {
     const cx = Math.floor(gx / CHUNK_SIZE);
     const cz = Math.floor(gz / CHUNK_SIZE);
     const lx = gx - cx * CHUNK_SIZE;
     const lz = gz - cz * CHUNK_SIZE;
 
-    const minDx = lx <= 1 ? -1 : 0;
-    const maxDx = lx >= CHUNK_SIZE - 2 ? 1 : 0;
-    const minDz = lz <= 1 ? -1 : 0;
-    const maxDz = lz >= CHUNK_SIZE - 2 ? 1 : 0;
+    const minDx = lx <= 2 ? -1 : 0;
+    const maxDx = lx >= CHUNK_SIZE - 3 ? 1 : 0;
+    const minDz = lz <= 2 ? -1 : 0;
+    const maxDz = lz >= CHUNK_SIZE - 3 ? 1 : 0;
 
     for (let dz = minDz; dz <= maxDz; dz++) {
       const ncz = cz + dz;
@@ -1534,7 +1621,7 @@ export function generateCave(seedString) {
     }
 
     if (broken.length > 0) {
-      pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, true);
+      relaxCarvedArea(minX - 2, maxX + 2, minY - 2, maxY + 2, minZ - 2, maxZ + 2, dirty);
     }
     rebuildDirtyChunks(dirty);
     return { affected, broken, primaryMat };
@@ -1594,7 +1681,7 @@ export function generateCave(seedString) {
     }
 
     if (destroyedPositions.length > 0) {
-      pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, true);
+      relaxCarvedArea(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty);
     }
     rebuildDirtyChunks(dirty);
     return destroyedPositions;
