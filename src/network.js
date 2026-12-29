@@ -1,7 +1,10 @@
 import { joinRoom } from 'trystero';
 import mqtt from 'mqtt';
 
-const APP_ID = 'torchlight-coop-cave-v03';
+const APP_ID = 'torchlight-coop-cave-v04';
+export const MAX_PLAYERS = 4;
+const MAX_REMOTE_PEERS = MAX_PLAYERS - 1;
+
 const MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
@@ -20,10 +23,13 @@ export function generateRoomCode() {
 }
 
 /**
- * Resilient 2-player room sync combining 3 layers (zero backend server required):
+ * Ephemeral 4-player room sync (zero persistent/retained server state):
  *  1) Trystero WebRTC P2P (signaled over verified WSS MQTT brokers)
- *  2) Direct WSS MQTT pub/sub fallback (works through Symmetric NAT & Brave WebRTC blocks)
- *  3) Same-origin BroadcastChannel (instant same-browser 2-tab playtesting)
+ *  2) Direct WSS MQTT pub/sub fallback (explicitly retain: false, qos: 0 so abandoned caves leave 0 bytes on relays)
+ *  3) Same-origin BroadcastChannel (instant same-browser multi-tab playtesting)
+ *
+ * When the last player leaves a cave, all subscriptions close immediately and zero cave state
+ * remains stored on any server or broker.
  */
 export function createRoomConnection(roomCode, callbacks) {
   const selfId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -32,57 +38,75 @@ export function createRoomConnection(roomCode, callbacks) {
 
   const activePeers = new Map(); // senderId -> { lastSeen, transport }
   const seenEventIds = new Set();
+  const p2pPeerIds = new Set();
   let eventCounter = 0;
-  let p2pPeerCount = 0;
   let relayReady = false;
   let destroyed = false;
+  let roomFullNotified = false;
 
   function currentTransportLabel() {
-    for (const info of activePeers.values()) {
-      if (info.transport === 'WebRTC P2P') return 'WebRTC P2P';
+    if (activePeers.size === 0) {
+      return relayReady ? 'Relay ready' : 'Connecting relay...';
     }
+    let hasP2P = false;
+    let hasLocal = false;
     for (const info of activePeers.values()) {
-      if (info.transport === 'Local Tabs') return 'Local Tabs';
+      if (info.transport === 'WebRTC P2P') hasP2P = true;
+      else if (info.transport === 'Local Tabs') hasLocal = true;
     }
-    for (const info of activePeers.values()) {
-      if (info.transport === 'WSS Relay') return 'WSS Relay';
-    }
-    return relayReady ? 'Relay ready' : 'Connecting relay...';
+    if (hasP2P && activePeers.size === p2pPeerIds.size) return 'WebRTC P2P';
+    if (hasLocal && !hasP2P) return 'Local Tabs';
+    if (hasP2P) return 'Hybrid P2P/WSS';
+    return 'WSS Relay';
   }
 
   function notifyStatus() {
-    callbacks.onConnectionChange?.(activePeers.size > 0, currentTransportLabel(), relayReady);
+    callbacks.onConnectionChange?.(activePeers.size, currentTransportLabel(), relayReady);
   }
 
   function markPeer(id, transport) {
-    const prev = activePeers.get(id);
-    const wasEmpty = activePeers.size === 0;
-    const transportChanged = prev && prev.transport !== transport;
+    if (!id || id === selfId) return false;
+
+    const existing = activePeers.get(id);
+    if (!existing && activePeers.size >= MAX_REMOTE_PEERS) {
+      // If we just joined an already-full 4-player cave, notify the UI once
+      if (!roomFullNotified) {
+        roomFullNotified = true;
+        callbacks.onRoomFull?.();
+      }
+      return false;
+    }
+
+    const isNew = !existing;
+    const transportChanged = existing && existing.transport !== transport;
     activePeers.set(id, { lastSeen: performance.now(), transport });
-    if (wasEmpty || transportChanged) {
+    if (isNew || transportChanged) {
       notifyStatus();
     }
+    return true;
   }
 
   function removePeer(id) {
-    if (activePeers.delete(id) && activePeers.size === 0) {
+    if (activePeers.delete(id)) {
+      p2pPeerIds.delete(id);
+      callbacks.onPeerLeave?.(id);
       notifyStatus();
     }
   }
 
   function dispatchEventOnce(evt, senderId, transport) {
-    if (!evt || senderId === selfId) return;
+    if (!evt || !senderId || senderId === selfId) return;
+    if (!markPeer(senderId, transport)) return;
+
     if (evt.eid) {
       if (seenEventIds.has(evt.eid)) return;
       seenEventIds.add(evt.eid);
-      if (seenEventIds.size > 400) {
-        // Keep bounded memory
+      if (seenEventIds.size > 600) {
         const first = seenEventIds.values().next().value;
         seenEventIds.delete(first);
       }
     }
-    markPeer(senderId, transport);
-    callbacks.onGameEvent?.(evt);
+    callbacks.onGameEvent?.(evt, senderId);
   }
 
   // --- Layer 1: Trystero WebRTC P2P over MQTT signaling ---
@@ -118,26 +142,37 @@ export function createRoomConnection(roomCode, callbacks) {
     sendEventP2P = txEvent;
 
     rxState((payload, peerId) => {
-      if (!payload || payload.id === selfId) return;
-      markPeer(payload.id || peerId, 'WebRTC P2P');
-      callbacks.onRemoteState?.(payload);
+      const sid = payload?.id || peerId;
+      if (!payload || sid === selfId) return;
+      p2pPeerIds.add(sid);
+      if (markPeer(sid, 'WebRTC P2P')) {
+        callbacks.onRemoteState?.(sid, payload);
+      }
     });
 
     rxSeed((payload, peerId) => {
-      if (!payload || payload.id === selfId) return;
-      markPeer(payload.id || peerId, 'WebRTC P2P');
-      callbacks.onSeedSync?.(payload.seedNum);
+      const sid = payload?.id || peerId;
+      if (!payload || sid === selfId) return;
+      p2pPeerIds.add(sid);
+      if (markPeer(sid, 'WebRTC P2P')) {
+        callbacks.onSeedSync?.(payload.seedNum);
+      }
     });
 
     rxHello((payload, peerId) => {
-      if (!payload || payload.id === selfId) return;
-      markPeer(payload.id || peerId, 'WebRTC P2P');
-      callbacks.onPeerHello?.(payload);
+      const sid = payload?.id || peerId;
+      if (!payload || sid === selfId) return;
+      p2pPeerIds.add(sid);
+      if (markPeer(sid, 'WebRTC P2P')) {
+        callbacks.onPeerHello?.(sid, payload);
+      }
     });
 
     rxEvent((payload, peerId) => {
-      if (!payload) return;
-      dispatchEventOnce(payload, payload.id || peerId, 'WebRTC P2P');
+      const sid = payload?.id || peerId;
+      if (!payload || sid === selfId) return;
+      p2pPeerIds.add(sid);
+      dispatchEventOnce(payload, sid, 'WebRTC P2P');
     });
 
     const onJoin = room.onPeerJoin || room.onUserJoin;
@@ -145,20 +180,19 @@ export function createRoomConnection(roomCode, callbacks) {
 
     if (typeof onJoin === 'function') {
       onJoin(() => {
-        p2pPeerCount++;
         callbacks.onPeerJoinedRaw?.();
       });
     }
     if (typeof onLeave === 'function') {
       onLeave(() => {
-        p2pPeerCount = Math.max(0, p2pPeerCount - 1);
+        // Explicit bye packets + 5s silence timeout handle multi-transport disconnects cleanly
       });
     }
   } catch (err) {
     console.warn('Trystero WebRTC init skipped, using WSS relay fallback:', err);
   }
 
-  // --- Layer 2: Direct WSS MQTT Relay Fallback ---
+  // --- Layer 2: Ephemeral Direct WSS MQTT Relay Fallback (retain: false, zero server persistence) ---
   let mqttClient = null;
   let brokerIndex = 0;
   let failoverTimer = null;
@@ -179,7 +213,7 @@ export function createRoomConnection(roomCode, callbacks) {
 
     const client = mqtt.connect(url, {
       clientId: `tl_${selfId}_${Math.random().toString(36).slice(2, 5)}`,
-      clean: true,
+      clean: true, // Clean ephemeral session: broker deletes session immediately on disconnect
       connectTimeout: 4500,
       reconnectPeriod: 0,
     });
@@ -216,14 +250,11 @@ export function createRoomConnection(roomCode, callbacks) {
       const label = existing?.transport === 'WebRTC P2P' ? 'WebRTC P2P' : 'WSS Relay';
 
       if (msg.t === 's') {
-        markPeer(msg.id, label);
-        callbacks.onRemoteState?.(msg.d);
+        if (markPeer(msg.id, label)) callbacks.onRemoteState?.(msg.id, msg.d);
       } else if (msg.t === 'h') {
-        markPeer(msg.id, label);
-        callbacks.onPeerHello?.({ id: msg.id, seedNum: msg.n });
+        if (markPeer(msg.id, label)) callbacks.onPeerHello?.(msg.id, { id: msg.id, seedNum: msg.n });
       } else if (msg.t === 'c') {
-        markPeer(msg.id, label);
-        callbacks.onSeedSync?.(msg.n);
+        if (markPeer(msg.id, label)) callbacks.onSeedSync?.(msg.n);
       } else if (msg.t === 'e') {
         dispatchEventOnce(msg.e, msg.id, label);
       } else if (msg.t === 'b') {
@@ -253,7 +284,8 @@ export function createRoomConnection(roomCode, callbacks) {
   function publishMqtt(obj) {
     if (mqttClient && mqttClient.connected) {
       try {
-        mqttClient.publish(topic, JSON.stringify(obj), { qos: 0 });
+        // Strictly ephemeral: retain: false & qos: 0 ensures zero lingering cave data on brokers
+        mqttClient.publish(topic, JSON.stringify(obj), { qos: 0, retain: false });
       } catch {
         // Ignore
       }
@@ -269,14 +301,11 @@ export function createRoomConnection(roomCode, callbacks) {
       if (!msg || msg.id === selfId) return;
 
       if (msg.type === 'state') {
-        markPeer(msg.id, 'Local Tabs');
-        callbacks.onRemoteState?.(msg.payload);
+        if (markPeer(msg.id, 'Local Tabs')) callbacks.onRemoteState?.(msg.id, msg.payload);
       } else if (msg.type === 'seed') {
-        markPeer(msg.id, 'Local Tabs');
-        callbacks.onSeedSync?.(msg.seedNum);
+        if (markPeer(msg.id, 'Local Tabs')) callbacks.onSeedSync?.(msg.seedNum);
       } else if (msg.type === 'hello') {
-        markPeer(msg.id, 'Local Tabs');
-        callbacks.onPeerHello?.(msg);
+        if (markPeer(msg.id, 'Local Tabs')) callbacks.onPeerHello?.(msg.id, msg);
       } else if (msg.type === 'event') {
         dispatchEventOnce(msg.evt, msg.id, 'Local Tabs');
       } else if (msg.type === 'bye') {
@@ -294,12 +323,12 @@ export function createRoomConnection(roomCode, callbacks) {
     }
   }, 1500);
 
-  function isP2PActive() {
-    if (p2pPeerCount > 0) return true;
-    for (const info of activePeers.values()) {
-      if (info.transport === 'WebRTC P2P') return true;
+  function isAllPeersP2P() {
+    if (activePeers.size === 0) return false;
+    for (const id of activePeers.keys()) {
+      if (!p2pPeerIds.has(id)) return false;
     }
-    return false;
+    return true;
   }
 
   function sendState(state) {
@@ -309,7 +338,7 @@ export function createRoomConnection(roomCode, callbacks) {
     } catch {
       // Ignore
     }
-    if (!isP2PActive()) {
+    if (!isAllPeersP2P()) {
       publishMqtt({ t: 's', id: selfId, d: state });
     }
     bc?.postMessage({ type: 'state', id: selfId, payload: packet });
@@ -326,7 +355,6 @@ export function createRoomConnection(roomCode, callbacks) {
     } catch {
       // Ignore
     }
-    // Always mirror discrete game events (throws, pickups, explosions) over WSS too for reliability
     publishMqtt({ t: 'e', id: selfId, e: enriched });
     bc?.postMessage({ type: 'event', id: selfId, evt: enriched });
   }
@@ -353,45 +381,59 @@ export function createRoomConnection(roomCode, callbacks) {
     bc?.postMessage({ type: 'hello', id: selfId, seedNum });
   }
 
-  function destroy() {
-    destroyed = true;
-    clearInterval(pruneTimer);
-    clearTimeout(failoverTimer);
+  function handleUnload() {
     publishMqtt({ t: 'b', id: selfId });
     try {
+      bc?.postMessage({ type: 'bye', id: selfId });
+    } catch {
+      // Ignore
+    }
+  }
+
+  window.addEventListener('beforeunload', handleUnload);
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    window.removeEventListener('beforeunload', handleUnload);
+    clearInterval(pruneTimer);
+    clearTimeout(failoverTimer);
+
+    publishMqtt({ t: 'b', id: selfId });
+    try {
+      mqttClient?.unsubscribe(topic);
       mqttClient?.end(true);
     } catch {
       // Ignore
     }
+    mqttClient = null;
+
     try {
       bc?.postMessage({ type: 'bye', id: selfId });
       bc?.close();
     } catch {
       // Ignore
     }
+    bc = null;
+
     try {
       room?.leave();
     } catch {
       // Ignore
     }
+    room = null;
     activePeers.clear();
+    p2pPeerIds.clear();
+    seenEventIds.clear();
   }
-
-  window.addEventListener('beforeunload', () => {
-    publishMqtt({ t: 'b', id: selfId });
-    try {
-      bc?.postMessage({ type: 'bye', id: selfId });
-    } catch {
-      // Ignore
-    }
-  });
 
   notifyStatus();
 
   return {
     selfId,
     roomCode: normalizedRoom,
-    isP2PActive,
+    getPeerCount: () => activePeers.size,
+    isP2PActive: isAllPeersP2P,
     sendState,
     sendEvent,
     sendSeed,

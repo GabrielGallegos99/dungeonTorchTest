@@ -14,7 +14,7 @@ export function hashString(str) {
 }
 
 /**
- * Fast seeded PRNG (Mulberry32) so both players generate the exact same 3D cave.
+ * Fast seeded PRNG (Mulberry32) so all 4 players generate the exact same cave.
  */
 function createRng(seed) {
   let a = seed >>> 0;
@@ -40,14 +40,15 @@ function cellNoise(ix, iy, iz, salt) {
   return ((n >>> 0) / 4294967295) * 2 - 1;
 }
 
-export const VX = 1.15;
-export const VY = 0.92;
-export const VZ = 1.15;
+// 2x finer LoD (was 1.15m x 0.92m) + 2x larger area (~61m x 61m vs ~42.5m x 42.5m)
+export const VX = 0.64;
+export const VY = 0.56;
+export const VZ = 0.64;
 
-const SIZE_X = 38;
-const SIZE_Y = 16;
-const SIZE_Z = 38;
-const CHUNK_SIZE = 8;
+const SIZE_X = 96;
+const SIZE_Y = 30;
+const SIZE_Z = 96;
+const CHUNK_SIZE = 12; // 8 x 8 = 64 fast-rebuilding chunks
 
 // Walkable slope cutoff: player only slips on angles steeper than 65 degrees
 export const WALKABLE_NORMAL_Y = Math.cos((65 * Math.PI) / 180);
@@ -82,10 +83,12 @@ const CARDINAL_6 = [
   [0, 0, 1], [0, 0, -1],
 ];
 
+const SY_STRIDE = SIZE_Z * SIZE_X;
+
 /**
- * Generates a connected, textured low-poly semi-voxel cave with 3 materials
- * (Dirt with grass/grains, uniform Stone, mirror-shiny wavy light-blue/silver Iron),
- * hit-value darkening, jitter-free 65-degree slope collision, cone mining, and fireball blasts.
+ * Generates a 2x-LoD, 2x-size multi-tier cave with smooth Surface Nets terrain,
+ * 75% Stone / 25% large Dirt pockets / rare small Iron veins, exact visual mesh raycasting
+ * for pickaxe mining, and tight capsule collision preventing camera/head clipping.
  */
 export function generateCave(seedString) {
   const seed = hashString(seedString);
@@ -93,14 +96,15 @@ export function generateCave(seedString) {
 
   const totalCells = SIZE_X * SIZE_Y * SIZE_Z;
   const density = new Float32Array(totalCells).fill(1.0);
-  const materialType = new Uint8Array(totalCells).fill(MAT_DIRT);
-  const hp = new Uint8Array(totalCells).fill(MAT_MAX_HP[MAT_DIRT]);
+  // Base material = Stone (3x more common than Dirt); large Dirt pockets & rare small Iron veins painted on top
+  const materialType = new Uint8Array(totalCells).fill(MAT_STONE);
+  const hp = new Uint8Array(totalCells).fill(MAT_MAX_HP[MAT_STONE]);
   const scorch = new Uint8Array(totalCells);
 
   const halfW = ((SIZE_X - 1) * VX) / 2;
   const halfD = ((SIZE_Z - 1) * VZ) / 2;
 
-  const idx = (x, y, z) => (y * SIZE_Z + z) * SIZE_X + x;
+  const idx = (x, y, z) => y * SY_STRIDE + z * SIZE_X + x;
   const inInterior = (x, y, z) =>
     x >= 2 && x <= SIZE_X - 3 &&
     y >= 2 && y <= SIZE_Y - 3 &&
@@ -127,22 +131,30 @@ export function generateCave(seedString) {
     const z0 = Math.max(2, Math.floor(cz - rz - 1));
     const z1 = Math.min(SIZE_Z - 3, Math.ceil(cz + rz + 1));
 
+    const invRx = 1 / rx;
+    const invRy = 1 / ry;
+    const invRz = 1 / rz;
+
     for (let y = y0; y <= y1; y++) {
+      const dy = (y - cy) * invRy;
+      const dy2 = dy * dy;
+      const floorDist = flatFloorY !== null ? (flatFloorY - y) * 0.55 : -10;
+      const yOff = y * SY_STRIDE;
+
       for (let z = z0; z <= z1; z++) {
+        const dz = (z - cz) * invRz;
+        const dyz2 = dy2 + dz * dz;
+        const yzOff = yOff + z * SIZE_X;
+
         for (let x = x0; x <= x1; x++) {
-          const dx = (x - cx) / rx;
-          const dy = (y - cy) / ry;
-          const dz = (z - cz) / rz;
-          let d = Math.sqrt(dx * dx + dy * dy + dz * dz) - 1.0;
+          const dx = (x - cx) * invRx;
+          let d = Math.sqrt(dx * dx + dyz2) - 1.0;
+          if (floorDist > d) d = floorDist;
 
-          if (flatFloorY !== null) {
-            const floorDist = (flatFloorY - y) * 0.72;
-            d = Math.max(d, floorDist);
-          }
-
-          const val = Math.max(-1.0, Math.min(1.0, d * 1.45));
-          const i = idx(x, y, z);
-          if (val < density[i]) density[i] = val;
+          const val = d * 1.45;
+          const clamped = val < -1.0 ? -1.0 : val > 1.0 ? 1.0 : val;
+          const i = yzOff + x;
+          if (clamped < density[i]) density[i] = clamped;
         }
       }
     }
@@ -156,28 +168,42 @@ export function generateCave(seedString) {
     const z0 = Math.max(2, Math.floor(cz - rz - 1));
     const z1 = Math.min(SIZE_Z - 3, Math.ceil(cz + rz + 1));
 
+    const invRx = 1 / rx;
+    const invRy = 1 / ry;
+    const invRz = 1 / rz;
+
     for (let y = y0; y <= y1; y++) {
+      const dy = (y - cy) * invRy;
+      const dy2 = dy * dy;
+      const yOff = y * SY_STRIDE;
+
       for (let z = z0; z <= z1; z++) {
+        const dz = (z - cz) * invRz;
+        const dyz2 = dy2 + dz * dz;
+        const yzOff = yOff + z * SIZE_X;
+
         for (let x = x0; x <= x1; x++) {
-          const dx = (x - cx) / rx;
-          const dy = (y - cy) / ry;
-          const dz = (z - cz) / rz;
-          const d = 1.0 - Math.sqrt(dx * dx + dy * dy + dz * dz);
-          const val = Math.max(-1.0, Math.min(1.0, d * 1.4));
-          const i = idx(x, y, z);
-          if (val > density[i]) density[i] = val;
+          const dx = (x - cx) * invRx;
+          const d = 1.0 - Math.sqrt(dx * dx + dyz2);
+          const val = d * 1.4;
+          const clamped = val < -1.0 ? -1.0 : val > 1.0 ? 1.0 : val;
+          const i = yzOff + x;
+          if (clamped > density[i]) density[i] = clamped;
         }
       }
     }
   }
 
-  function carveSlopedTunnel(r0, r1) {
-    const midX = (r0.x + r1.x) * 0.5 + (rng() - 0.5) * 4.5;
-    const midZ = (r0.z + r1.z) * 0.5 + (rng() - 0.5) * 4.5;
-    const midY = (r0.floorY + r1.floorY) * 0.5;
+  /**
+   * Carves an organic winding tunnel connecting two 3D points with smooth slope & headroom.
+   */
+  function carveWindingTunnel(r0, r1, widthR = 3.1, heightR = 3.6) {
+    const midX = (r0.x + r1.x) * 0.5 + (rng() - 0.5) * 11;
+    const midZ = (r0.z + r1.z) * 0.5 + (rng() - 0.5) * 11;
+    const midY = (r0.floorY + r1.floorY) * 0.5 + (rng() - 0.5) * 1.5;
 
     const dist = Math.hypot(r1.x - r0.x, r1.z - r0.z);
-    const steps = Math.max(10, Math.ceil(dist * 1.6));
+    const steps = Math.max(12, Math.ceil(dist * 0.95));
 
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
@@ -186,7 +212,33 @@ export function generateCave(seedString) {
       const z = omt * omt * r0.z + 2 * omt * t * midZ + t * t * r1.z;
       const floorY = omt * omt * r0.floorY + 2 * omt * t * midY + t * t * r1.floorY;
 
-      carveEllipsoid(x, floorY + 1.85, z, 1.9, 2.3, 1.9, floorY);
+      // Subtle width breathing along the tunnel
+      const wMod = 1.0 + Math.sin(t * Math.PI * 3 + seed) * 0.14;
+      carveEllipsoid(x, floorY + heightR * 0.72, z, widthR * wMod, heightR, widthR * wMod, floorY);
+    }
+  }
+
+  /**
+   * Carves a meandering natural cave worm branch (dead-end alcove or hidden shortcut loop).
+   */
+  function carveWormBranch(startX, startY, startZ, heading, lengthSteps) {
+    let x = startX;
+    let y = startY;
+    let z = startZ;
+    let yaw = heading;
+    let pitch = (rng() - 0.5) * 0.25;
+
+    for (let s = 0; s < lengthSteps; s++) {
+      const r = 2.6 + Math.sin(s * 0.55) * 0.6;
+      carveEllipsoid(x, y + r * 0.85, z, r, r * 1.15, r, y);
+
+      yaw += (rng() - 0.5) * 0.65;
+      pitch = Math.max(-0.28, Math.min(0.28, pitch + (rng() - 0.5) * 0.18));
+      x += Math.cos(yaw) * 2.1;
+      z += Math.sin(yaw) * 2.1;
+      y = Math.max(4.0, Math.min(20.0, y + Math.sin(pitch) * 1.4));
+
+      if (x < 7 || x > SIZE_X - 8 || z < 7 || z > SIZE_Z - 8) break;
     }
   }
 
@@ -201,25 +253,30 @@ export function generateCave(seedString) {
     for (let pass = 0; pass < 2; pass++) {
       const toRemove = [];
       for (let y = minY; y <= maxY; y++) {
+        const yOff = y * SY_STRIDE;
         for (let z = minZ; z <= maxZ; z++) {
+          const yzOff = yOff + z * SIZE_X;
           for (let x = minX; x <= maxX; x++) {
-            const i = idx(x, y, z);
+            const i = yzOff + x;
             if (density[i] <= 0) continue;
 
             let solidNeighbors = 0;
-            for (const [dx, dy, dz] of CARDINAL_6) {
-              if (density[idx(x + dx, y + dy, z + dz)] > 0) solidNeighbors++;
-            }
+            if (density[i + 1] > 0) solidNeighbors++;
+            if (density[i - 1] > 0) solidNeighbors++;
+            if (density[i + SIZE_X] > 0) solidNeighbors++;
+            if (density[i - SIZE_X] > 0) solidNeighbors++;
+            if (density[i + SY_STRIDE] > 0) solidNeighbors++;
+            if (density[i - SY_STRIDE] > 0) solidNeighbors++;
 
             const threshold = materialType[i] === MAT_IRON ? 0 : 1;
             if (solidNeighbors <= threshold) {
-              toRemove.push([x, y, z, i]);
+              toRemove.push([x, z, i]);
             }
           }
         }
       }
       if (toRemove.length === 0) break;
-      for (const [x, _y, z, i] of toRemove) {
+      for (const [x, z, i] of toRemove) {
         density[i] = -0.65;
         hp[i] = 0;
         if (dirtySet) markChunksAround(dirtySet, x, z);
@@ -227,48 +284,75 @@ export function generateCave(seedString) {
     }
   }
 
-  // 1. Central starting chamber (floorY = 5.0)
+  // --- INTERESTING MULTI-TIER CAVE LAYOUT (2x area, 2x LoD) ---
   const centerX = Math.floor(SIZE_X / 2);
   const centerZ = Math.floor(SIZE_Z / 2);
-  const spawnFloorY = 5.0;
-  carveEllipsoid(centerX, spawnFloorY + 2.5, centerZ, 4.4, 3.6, 4.4, spawnFloorY);
+  const spawnFloorY = 11.0;
 
-  const ledgeDir = rng() < 0.5 ? -1 : 1;
-  addEllipsoid(centerX + ledgeDir * 3.2, spawnFloorY + 0.55, centerZ, 1.45, 0.95, 2.5);
+  // 1. Grand Central Cavern (vaulted ceiling + overlooking rock balcony + natural stone arch/pillar)
+  carveEllipsoid(centerX, spawnFloorY + 5.2, centerZ, 9.2, 7.6, 9.2, spawnFloorY);
+  // Subtle terraced rock overlook along one side of the central cavern
+  const terraceAngle = rng() * Math.PI * 2;
+  addEllipsoid(
+    centerX + Math.cos(terraceAngle) * 6.8,
+    spawnFloorY + 1.4,
+    centerZ + Math.sin(terraceAngle) * 6.8,
+    3.6,
+    2.2,
+    4.6
+  );
 
-  // 2. Multi-elevation side caverns
-  const rooms = [{ x: centerX, z: centerZ, floorY: spawnFloorY }];
-  const elevationPalette = [2.6, 3.6, 5.0, 6.4, 7.6];
-  const targetRooms = 7;
+  // 2. Carve 10 diverse chambers across 3 vertical strata:
+  //    - Deep Abyssal Grottos (y = 4..7)
+  //    - Mid Winding Halls (y = 10..13)
+  //    - Upper Overlook Galleries (y = 16..19)
+  const rooms = [{ x: centerX, z: centerZ, floorY: spawnFloorY, tier: 'mid' }];
+  const tierSpec = [
+    { tier: 'high', minY: 16.5, maxY: 19.0 },
+    { tier: 'low',  minY: 4.5,  maxY: 6.8  },
+    { tier: 'high', minY: 16.0, maxY: 18.5 },
+    { tier: 'low',  minY: 4.5,  maxY: 7.2  },
+    { tier: 'mid',  minY: 10.0, maxY: 13.5 },
+    { tier: 'mid',  minY: 9.5,  maxY: 13.0 },
+    { tier: 'low',  minY: 5.0,  maxY: 7.5  },
+    { tier: 'high', minY: 15.5, maxY: 18.0 },
+    { tier: 'mid',  minY: 10.5, maxY: 14.0 },
+    { tier: 'low',  minY: 4.8,  maxY: 7.0  },
+  ];
 
-  for (let attempt = 0; attempt < 70 && rooms.length < targetRooms; attempt++) {
-    const rx = 2.8 + rng() * 1.6;
-    const rz = 2.8 + rng() * 1.6;
-    const x = 5 + rng() * (SIZE_X - 10);
-    const z = 5 + rng() * (SIZE_Z - 10);
+  for (let tIdx = 0; tIdx < tierSpec.length; tIdx++) {
+    const spec = tierSpec[tIdx];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const rx = 5.2 + rng() * 3.8;
+      const rz = 5.2 + rng() * 3.8;
+      const x = 10 + rng() * (SIZE_X - 20);
+      const z = 10 + rng() * (SIZE_Z - 20);
 
-    if (rooms.some((r) => Math.hypot(r.x - x, r.z - z) < 8.5)) continue;
+      if (rooms.some((r) => Math.hypot(r.x - x, r.z - z) < 16.5)) continue;
 
-    let floorY;
-    if (rooms.length === 1) floorY = 7.4;
-    else if (rooms.length === 2) floorY = 2.6;
-    else floorY = elevationPalette[Math.floor(rng() * elevationPalette.length)];
+      const floorY = spec.minY + rng() * (spec.maxY - spec.minY);
+      const ry = 5.2 + rng() * 2.8;
+      carveEllipsoid(x, floorY + ry * 0.72, z, rx, ry, rz, floorY);
 
-    const ry = 2.8 + rng() * 1.3;
-    carveEllipsoid(x, floorY + ry * 0.72, z, rx, ry, rz, floorY);
-
-    if (rx > 3.3 && rz > 3.3 && rng() < 0.65) {
-      if (rng() < 0.55) {
-        addEllipsoid(x + (rng() - 0.5) * 1.2, floorY + 2.2, z + (rng() - 0.5) * 1.2, 1.15, 3.5, 1.15);
+      // Interesting chamber features: twin pillars, central rock island, or hanging stalactite boss
+      const featureRoll = rng();
+      if (featureRoll < 0.38) {
+        // Dramatic stone column(s)
+        addEllipsoid(x + (rng() - 0.5) * 2.5, floorY + ry * 0.65, z + (rng() - 0.5) * 2.5, 2.0, ry * 0.95, 2.0);
+      } else if (featureRoll < 0.70) {
+        // Stepped central mound/island to jump onto
+        addEllipsoid(x, floorY + 0.9, z, 3.2, 1.8, 3.2);
       } else {
-        addEllipsoid(x, floorY + 0.45, z, 1.75, 0.9, 1.75);
+        // Hanging ceiling stalactite outcrop
+        addEllipsoid(x + (rng() - 0.5) * 2.0, floorY + ry * 1.25, z + (rng() - 0.5) * 2.0, 2.4, 2.8, 2.4);
       }
-    }
 
-    rooms.push({ x, z, floorY });
+      rooms.push({ x, z, floorY, tier: spec.tier });
+      break;
+    }
   }
 
-  // 3. Connect chambers with smooth sloped tunnels + 2 exploration loops
+  // 3. Connect all chambers via nearest-neighbor spanning tree + 4 vertical/loop tunnels
   for (let i = 1; i < rooms.length; i++) {
     let best = rooms[0];
     let bestDist = Infinity;
@@ -279,119 +363,177 @@ export function generateCave(seedString) {
         best = rooms[j];
       }
     }
-    carveSlopedTunnel(best, rooms[i]);
+    carveWindingTunnel(best, rooms[i], 3.1, 3.6);
   }
-  for (let i = 0; i < 2 && rooms.length >= 3; i++) {
+  for (let i = 0; i < 4 && rooms.length >= 4; i++) {
     const a = rooms[Math.floor(rng() * rooms.length)];
     const b = rooms[Math.floor(rng() * rooms.length)];
-    if (a !== b) carveSlopedTunnel(a, b);
+    if (a !== b) carveWindingTunnel(a, b, 2.7, 3.2);
   }
 
-  // 4. Gentle organic variation
-  for (let y = 2; y <= SIZE_Y - 3; y++) {
-    for (let z = 2; z <= SIZE_Z - 3; z++) {
-      for (let x = 2; x <= SIZE_X - 3; x++) {
-        if (Math.hypot(x - centerX, z - centerZ) < 2.6 && Math.abs(y - spawnFloorY) < 2.2) continue;
-        const i = idx(x, y, z);
-        if (Math.abs(density[i]) < 0.8) {
-          const n = cellNoise(x, y, z, seed + 17) * 0.11;
-          density[i] = Math.max(-1.0, Math.min(1.0, density[i] + n));
-        }
-      }
+  // 4. Add 1 dramatic vertical sinkhole/chimney connecting an upper gallery to a lower grotto
+  const highRoom = rooms.find((r) => r.tier === 'high');
+  if (highRoom) {
+    // Carve an overlook chamber beneath/beside the high gallery so you can peer or drop down!
+    const pitX = highRoom.x + (highRoom.x > centerX ? -5.0 : 5.0);
+    const pitZ = highRoom.z + (highRoom.z > centerZ ? -5.0 : 5.0);
+    carveEllipsoid(pitX, 8.5, pitZ, 5.5, 4.8, 5.5, 5.0);
+    // Vertical shaft connecting upper edge into the lower pit
+    for (let y = 6; y <= highRoom.floorY + 2; y += 1.6) {
+      carveEllipsoid(pitX, y, pitZ, 2.8, 2.4, 2.8);
     }
+    // Sloped escape tunnel back to the central cavern
+    carveWindingTunnel({ x: pitX, z: pitZ, floorY: 5.0 }, rooms[0], 2.9, 3.4);
   }
 
-  // 5. Assign Materials: ~50% Dirt (base), ~50% Stone, plus patches of Iron
-  const splitAngle = rng() * Math.PI * 2;
-  const splitCos = Math.cos(splitAngle);
-  const splitSin = Math.sin(splitAngle);
-
-  for (let y = 2; y <= SIZE_Y - 3; y++) {
-    for (let z = 2; z <= SIZE_Z - 3; z++) {
-      for (let x = 2; x <= SIZE_X - 3; x++) {
-        const dx = x - centerX;
-        const dz = z - centerZ;
-        const proj = dx * splitCos + dz * splitSin;
-        const perp = -dx * splitSin + dz * splitCos;
-        const warp = Math.sin(perp * 0.24 + seed * 0.01) * 3.2
-          + Math.cos(y * 0.45 + perp * 0.14) * 1.6
-          + cellNoise(x, y, z, seed + 131) * 1.1;
-
-        setMaterial(x, y, z, proj + warp >= 0 ? MAT_STONE : MAT_DIRT);
-      }
-    }
+  // 5. Carve 4 natural meandering worm branches off random rooms for extra nooks & exploration
+  for (let b = 0; b < 4 && rooms.length > 2; b++) {
+    const src = rooms[1 + Math.floor(rng() * (rooms.length - 1))];
+    carveWormBranch(src.x, src.floorY, src.z, rng() * Math.PI * 2, 7 + Math.floor(rng() * 5));
   }
 
-  const surfaceSpots = [];
-  const nearSpawnSpots = [];
-  for (let y = 2; y <= SIZE_Y - 4; y++) {
+  // 6. One gentle 3D box-smoothing pass on the interior density field for silky low-poly angles
+  const smoothed = new Float32Array(density);
+  for (let y = 3; y <= SIZE_Y - 4; y++) {
+    const yOff = y * SY_STRIDE;
     for (let z = 3; z <= SIZE_Z - 4; z++) {
+      const yzOff = yOff + z * SIZE_X;
       for (let x = 3; x <= SIZE_X - 4; x++) {
-        if (density[idx(x, y, z)] <= 0) continue;
-        let touchesAir = false;
-        for (const [dx, dy, dz] of CARDINAL_6) {
-          if (density[idx(x + dx, y + dy, z + dz)] <= 0) {
-            touchesAir = true;
-            break;
-          }
-        }
-        if (!touchesAir) continue;
-        const dSpawn = Math.hypot(x - centerX, z - centerZ);
-        if (dSpawn >= 3.0 && dSpawn <= 6.2) {
-          nearSpawnSpots.push([x, y, z]);
-        } else if (dSpawn > 6.2) {
-          surfaceSpots.push([x, y, z]);
-        }
+        const i = yzOff + x;
+        const c = density[i];
+        // Skip deep interior rock/air far from surface for speed
+        if (c > 0.92 || c < -0.92) continue;
+        const avg = (
+          c * 4.0 +
+          density[i + 1] + density[i - 1] +
+          density[i + SIZE_X] + density[i - SIZE_X] +
+          density[i + SY_STRIDE] + density[i - SY_STRIDE]
+        ) * 0.1;
+        smoothed[i] = avg;
       }
     }
   }
+  density.set(smoothed);
 
-  function paintIronPatch(cx, cy, cz, rx, ry, rz) {
-    const x0 = Math.max(2, Math.floor(cx - rx));
-    const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx));
-    const y0 = Math.max(2, Math.floor(cy - ry));
-    const y1 = Math.min(SIZE_Y - 3, Math.ceil(cy + ry));
-    const z0 = Math.max(2, Math.floor(cz - rz));
-    const z1 = Math.min(SIZE_Z - 3, Math.ceil(cz + rz));
+  // 7. Assign Materials:
+  //    - Stone = ~75% (default base, 3x more common than Dirt)
+  //    - Dirt  = ~25% in LARGE sweeping organic patches/banks
+  //    - Iron  = MUCH less common, SMALL tight veins (~half as small as before)
+  function paintMaterialEllipsoid(cx, cy, cz, rx, ry, rz, mat, warpAmp = 0.20) {
+    const x0 = Math.max(2, Math.floor(cx - rx * 1.25));
+    const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx * 1.25));
+    const y0 = Math.max(2, Math.floor(cy - ry * 1.25));
+    const y1 = Math.min(SIZE_Y - 3, Math.ceil(cy + ry * 1.25));
+    const z0 = Math.max(2, Math.floor(cz - rz * 1.25));
+    const z1 = Math.min(SIZE_Z - 3, Math.ceil(cz + rz * 1.25));
+
+    const invRx = 1 / rx;
+    const invRy = 1 / ry;
+    const invRz = 1 / rz;
 
     for (let y = y0; y <= y1; y++) {
+      const dy = (y - cy) * invRy;
+      const dy2 = dy * dy;
       for (let z = z0; z <= z1; z++) {
+        const dz = (z - cz) * invRz;
+        const dyz2 = dy2 + dz * dz;
         for (let x = x0; x <= x1; x++) {
-          const nd = Math.hypot((x - cx) / rx, (y - cy) / ry, (z - cz) / rz);
-          if (nd <= 1.0 + cellNoise(x, y, z, seed + 211) * 0.22) {
-            setMaterial(x, y, z, MAT_IRON);
+          const dx = (x - cx) * invRx;
+          const nd = Math.sqrt(dx * dx + dyz2);
+          if (nd <= 1.0 + cellNoise(x, y, z, seed + 211 + mat * 31) * warpAmp) {
+            setMaterial(x, y, z, mat);
           }
         }
       }
     }
   }
 
-  for (let k = 0; k < 2 && nearSpawnSpots.length > 0; k++) {
-    const pick = nearSpawnSpots[Math.floor(rng() * nearSpawnSpots.length)];
-    paintIronPatch(pick[0], pick[1], pick[2], 1.7 + rng() * 0.7, 1.5 + rng() * 0.6, 1.7 + rng() * 0.7);
+  // Paint ~7-8 LARGE Dirt pockets (~25% of the cave volume, big sweeping earthy banks!)
+  // Guarantee 1 large Dirt bank touching one edge of the central cavern so players see Stone & Dirt early
+  const dirtAng = terraceAngle + Math.PI * 0.85;
+  paintMaterialEllipsoid(
+    centerX + Math.cos(dirtAng) * 11.5,
+    spawnFloorY + 2.0,
+    centerZ + Math.sin(dirtAng) * 11.5,
+    11.5, 9.0, 11.5,
+    MAT_DIRT,
+    0.22
+  );
+
+  const dirtCenters = [[centerX + Math.cos(dirtAng) * 11.5, centerZ + Math.sin(dirtAng) * 11.5]];
+  for (let attempt = 0; attempt < 60 && dirtCenters.length < 7; attempt++) {
+    const rPick = rooms[1 + Math.floor(rng() * (rooms.length - 1))];
+    const dx = rPick.x + (rng() - 0.5) * 10;
+    const dz = rPick.z + (rng() - 0.5) * 10;
+    if (dirtCenters.some((p) => Math.hypot(p[0] - dx, p[1] - dz) < 20)) continue;
+    dirtCenters.push([dx, dz]);
+    paintMaterialEllipsoid(
+      dx,
+      rPick.floorY + 2.5,
+      dz,
+      10.5 + rng() * 4.5,
+      8.0 + rng() * 3.5,
+      10.5 + rng() * 4.5,
+      MAT_DIRT,
+      0.22
+    );
   }
 
-  const patchCenters = [];
-  for (let attempt = 0; attempt < 90 && patchCenters.length < 14 && surfaceSpots.length > 0; attempt++) {
+  // Collect surface solid spots for rare, small Iron veins
+  const surfaceSpots = [];
+  const nearSpawnSpots = [];
+  for (let y = 4; y <= SIZE_Y - 5; y += 2) {
+    const yOff = y * SY_STRIDE;
+    for (let z = 6; z <= SIZE_Z - 7; z += 2) {
+      const yzOff = yOff + z * SIZE_X;
+      for (let x = 6; x <= SIZE_X - 7; x += 2) {
+        const i = yzOff + x;
+        if (density[i] <= 0) continue;
+        if (
+          density[i + 1] <= 0 || density[i - 1] <= 0 ||
+          density[i + SIZE_X] <= 0 || density[i - SIZE_X] <= 0 ||
+          density[i + SY_STRIDE] <= 0 || density[i - SY_STRIDE] <= 0
+        ) {
+          const dSpawn = Math.hypot(x - centerX, z - centerZ);
+          if (dSpawn >= 7 && dSpawn <= 14) nearSpawnSpots.push([x, y, z]);
+          else if (dSpawn > 14) surfaceSpots.push([x, y, z]);
+        }
+      }
+    }
+  }
+
+  // Rare & half-as-small Iron veins (~1.4-2.0 fine voxels ≈ ~1.0m tight shiny deposits!)
+  // 1 small vein near the starting area + only 6 rare veins scattered across the rest of the giant cave
+  const ironCenters = [];
+  if (nearSpawnSpots.length > 0) {
+    const pick = nearSpawnSpots[Math.floor(rng() * nearSpawnSpots.length)];
+    ironCenters.push(pick);
+    paintMaterialEllipsoid(pick[0], pick[1], pick[2], 1.7, 1.5, 1.7, MAT_IRON, 0.16);
+  }
+
+  for (let attempt = 0; attempt < 100 && ironCenters.length < 7 && surfaceSpots.length > 0; attempt++) {
     const pick = surfaceSpots[Math.floor(rng() * surfaceSpots.length)];
-    if (patchCenters.some((p) => Math.hypot(p[0] - pick[0], p[1] - pick[1], p[2] - pick[2]) < 5.0)) {
+    if (ironCenters.some((p) => Math.hypot(p[0] - pick[0], p[1] - pick[1], p[2] - pick[2]) < 16)) {
       continue;
     }
-    patchCenters.push(pick);
-    paintIronPatch(pick[0], pick[1], pick[2], 1.6 + rng() * 1.1, 1.4 + rng() * 0.9, 1.6 + rng() * 1.1);
+    ironCenters.push(pick);
+    const r = 1.45 + rng() * 0.55;
+    paintMaterialEllipsoid(pick[0], pick[1], pick[2], r, r * 0.9, r, MAT_IRON, 0.16);
   }
 
-  // 6. Indestructible outer bedrock shell & clean initial floaters
+  // 8. Indestructible outer bedrock shell & floater cleanup
   for (let y = 0; y < SIZE_Y; y++) {
+    const yOff = y * SY_STRIDE;
+    const yEdge = y <= 1 || y >= SIZE_Y - 2;
     for (let z = 0; z < SIZE_Z; z++) {
+      const yzOff = yOff + z * SIZE_X;
+      const zEdge = z <= 1 || z >= SIZE_Z - 2;
       for (let x = 0; x < SIZE_X; x++) {
-        if (
-          x <= 1 || x >= SIZE_X - 2 ||
-          y <= 1 || y >= SIZE_Y - 2 ||
-          z <= 1 || z >= SIZE_Z - 2
-        ) {
-          density[idx(x, y, z)] = 1.0;
-          setMaterial(x, y, z, MAT_BEDROCK);
+        if (yEdge || zEdge || x <= 1 || x >= SIZE_X - 2) {
+          const i = yzOff + x;
+          density[i] = 1.0;
+          materialType[i] = MAT_BEDROCK;
+          hp[i] = MAT_MAX_HP[MAT_BEDROCK];
         }
       }
     }
@@ -415,19 +557,15 @@ export function generateCave(seedString) {
     const fy = gy - y0;
     const fz = gz - z0;
 
-    const c000 = density[idx(x0, y0, z0)];
-    const c100 = density[idx(x0 + 1, y0, z0)];
-    const c010 = density[idx(x0, y0 + 1, z0)];
-    const c110 = density[idx(x0 + 1, y0 + 1, z0)];
-    const c001 = density[idx(x0, y0, z0 + 1)];
-    const c101 = density[idx(x0 + 1, y0, z0 + 1)];
-    const c011 = density[idx(x0, y0 + 1, z0 + 1)];
-    const c111 = density[idx(x0 + 1, y0 + 1, z0 + 1)];
+    const i000 = y0 * SY_STRIDE + z0 * SIZE_X + x0;
+    const i010 = i000 + SY_STRIDE;
+    const i001 = i000 + SIZE_X;
+    const i011 = i010 + SIZE_X;
 
-    const c00 = c000 + (c100 - c000) * fx;
-    const c10 = c010 + (c110 - c010) * fx;
-    const c01 = c001 + (c101 - c001) * fx;
-    const c11 = c011 + (c111 - c011) * fx;
+    const c00 = density[i000] + (density[i000 + 1] - density[i000]) * fx;
+    const c10 = density[i010] + (density[i010 + 1] - density[i010]) * fx;
+    const c01 = density[i001] + (density[i001 + 1] - density[i001]) * fx;
+    const c11 = density[i011] + (density[i011 + 1] - density[i011]) * fx;
 
     const c0 = c00 + (c10 - c00) * fy;
     const c1 = c01 + (c11 - c01) * fy;
@@ -436,7 +574,7 @@ export function generateCave(seedString) {
   }
 
   function sampleAirNormal(wx, wy, wz, out = new THREE.Vector3()) {
-    const eps = 0.24;
+    const eps = 0.16;
     const nx = sampleDensity(wx - eps, wy, wz) - sampleDensity(wx + eps, wy, wz);
     const ny = sampleDensity(wx, wy - eps, wz) - sampleDensity(wx, wy + eps, wz);
     const nz = sampleDensity(wx, wy, wz - eps) - sampleDensity(wx, wy, wz + eps);
@@ -447,7 +585,7 @@ export function generateCave(seedString) {
     return out;
   }
 
-  // --- Chunked Per-Material Surface Nets Mesher (with seamless box-projected UVs) ---
+  // --- Chunked Per-Material Surface Nets Mesher ---
   const group = new THREE.Group();
   group.name = 'CaveSurfaceNetsGroup';
 
@@ -456,38 +594,47 @@ export function generateCave(seedString) {
   const chunksZ = Math.ceil((SIZE_Z - 1) / CHUNK_SIZE);
   const chunkGroups = new Array(chunksX * chunksZ).fill(null);
 
+  // Reusable temporary 8-corner buffer to avoid GC allocations during chunk builds
+  const _vals = new Float32Array(8);
+
   function computeCellVertex(cx, cy, cz) {
     if (cx < 0 || cx >= SIZE_X - 1 || cy < 0 || cy >= SIZE_Y - 1 || cz < 0 || cz >= SIZE_Z - 1) {
       return null;
     }
 
-    const vals = [
-      density[idx(cx,     cy,     cz    )],
-      density[idx(cx + 1, cy,     cz    )],
-      density[idx(cx,     cy + 1, cz    )],
-      density[idx(cx + 1, cy + 1, cz    )],
-      density[idx(cx,     cy,     cz + 1)],
-      density[idx(cx + 1, cy,     cz + 1)],
-      density[idx(cx,     cy + 1, cz + 1)],
-      density[idx(cx + 1, cy + 1, cz + 1)],
-    ];
+    const i0 = cy * SY_STRIDE + cz * SIZE_X + cx;
+    const i1 = i0 + SY_STRIDE;
+    const i2 = i0 + SIZE_X;
+    const i3 = i1 + SIZE_X;
 
-    let mask = 0;
-    for (let i = 0; i < 8; i++) {
-      if (vals[i] > 0) mask |= (1 << i);
-    }
+    const v0 = density[i0];
+    const v1 = density[i0 + 1];
+    const v2 = density[i1];
+    const v3 = density[i1 + 1];
+    const v4 = density[i2];
+    const v5 = density[i2 + 1];
+    const v6 = density[i3];
+    const v7 = density[i3 + 1];
+
+    const mask =
+      (v0 > 0 ? 1 : 0) | (v1 > 0 ? 2 : 0) | (v2 > 0 ? 4 : 0) | (v3 > 0 ? 8 : 0) |
+      (v4 > 0 ? 16 : 0) | (v5 > 0 ? 32 : 0) | (v6 > 0 ? 64 : 0) | (v7 > 0 ? 128 : 0);
+
     if (mask === 0 || mask === 255) return null;
+
+    _vals[0] = v0; _vals[1] = v1; _vals[2] = v2; _vals[3] = v3;
+    _vals[4] = v4; _vals[5] = v5; _vals[6] = v6; _vals[7] = v7;
 
     let sx = 0, sy = 0, sz = 0, crossings = 0;
     for (let e = 0; e < 12; e++) {
       const a = CELL_EDGES[e][0];
       const b = CELL_EDGES[e][1];
-      const va = vals[a];
-      const vb = vals[b];
+      const va = _vals[a];
+      const vb = _vals[b];
       if ((va > 0) === (vb > 0)) continue;
 
       const rawT = va / (va - vb);
-      const t = Math.max(0.24, Math.min(0.76, rawT));
+      const t = rawT < 0.20 ? 0.20 : rawT > 0.80 ? 0.80 : rawT;
       const oa = CORNER_OFFSETS[a];
       const ob = CORNER_OFFSETS[b];
       sx += oa[0] + (ob[0] - oa[0]) * t;
@@ -499,13 +646,14 @@ export function generateCave(seedString) {
     if (crossings === 0) return null;
 
     const inv = 1 / crossings;
-    const lx = Math.max(0.22, Math.min(0.78, sx * inv));
-    const ly = Math.max(0.22, Math.min(0.78, sy * inv));
-    const lz = Math.max(0.22, Math.min(0.78, sz * inv));
+    let lx = sx * inv; if (lx < 0.20) lx = 0.20; else if (lx > 0.80) lx = 0.80;
+    let ly = sy * inv; if (ly < 0.20) ly = 0.20; else if (ly > 0.80) ly = 0.80;
+    let lz = sz * inv; if (lz < 0.20) lz = 0.20; else if (lz > 0.80) lz = 0.80;
 
-    const nx = cellNoise(cx, cy, cz, seed + 41) * 0.04;
-    const ny = cellNoise(cx, cy, cz, seed + 53) * 0.03;
-    const nz = cellNoise(cx, cy, cz, seed + 67) * 0.04;
+    // Very slight facet variation proportional to 2x finer grid so visual & collision align tightly
+    const nx = cellNoise(cx, cy, cz, seed + 41) * 0.018;
+    const ny = cellNoise(cx, cy, cz, seed + 53) * 0.014;
+    const nz = cellNoise(cx, cy, cz, seed + 67) * 0.018;
 
     return [
       gridToWorldX(cx + lx) + nx,
@@ -522,7 +670,6 @@ export function generateCave(seedString) {
   }
 
   function pushTriangleWithUV(bucket, a, b, c, shade) {
-    // Compute triangle normal for distortion-free dominant-axis UV projection
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     const anx = Math.abs(uy * vz - uz * vy);
@@ -545,7 +692,7 @@ export function generateCave(seedString) {
       cu = c[0] * uvScale; cv = c[1] * uvScale;
     }
 
-    bucket.pos.push(...a, ...b, ...c);
+    bucket.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     bucket.uv.push(au, av, bu, bv, cu, cv);
     bucket.col.push(shade, shade, shade, shade, shade, shade, shade, shade, shade);
   }
@@ -574,7 +721,7 @@ export function generateCave(seedString) {
     const czMin = zStart - 1;
     const spanX = xEnd - cxMin + 1;
     const spanZ = zEnd - czMin + 1;
-    const vertCache = new Array(spanX * (SIZE_Y - 1) * spanZ).fill(undefined);
+    const vertCache = new Array(spanX * (SIZE_Y - 1) * spanZ);
 
     function getVert(cx, cy, cz) {
       const k = (cy * spanZ + (cz - czMin)) * spanX + (cx - cxMin);
@@ -586,7 +733,6 @@ export function generateCave(seedString) {
       return v;
     }
 
-    // 4 material buckets per chunk (Bedrock, Dirt, Stone, Shiny Iron)
     const buckets = [
       { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
@@ -599,11 +745,10 @@ export function generateCave(seedString) {
 
       const cellI = idx(gx, gy, gz);
       const mat = materialType[cellI];
-      const bucket = buckets[mat] || buckets[MAT_DIRT];
+      const bucket = buckets[mat] || buckets[MAT_STONE];
       const maxHp = MAT_MAX_HP[mat] || 1;
       const curHp = hp[cellI];
 
-      // Hit-value darkening: undamaged = 1.0, Stone 1/2 = 0.54, Iron 3/4 = 0.74, 2/4 = 0.54, 1/4 = 0.34
       let damageMult = 1.0;
       if (mat !== MAT_BEDROCK && maxHp > 1 && curHp < maxHp) {
         const ratio = Math.max(0, curHp / maxHp);
@@ -613,14 +758,12 @@ export function generateCave(seedString) {
       const sVal = scorch[cellI] / 255;
       const charMult = 1 - sVal * 0.55;
 
-      // Keep Stone & Iron very clean/uniform in base value; Dirt gets subtle organic value range
       let s1, s2;
       if (mat === MAT_STONE) {
         const micro = cellNoise(gx, gy, gz, seed + 89) * 0.015;
         s1 = Math.max(0.10, Math.min(1, (0.98 + micro) * damageMult * charMult));
         s2 = Math.max(0.10, Math.min(1, (0.97 + micro) * damageMult * charMult));
       } else if (mat === MAT_IRON) {
-        // Keep undamaged Iron bright (1.0) so the shiny silver-blue mirror finish gleams vividly!
         s1 = Math.max(0.12, Math.min(1, 1.0 * damageMult));
         s2 = Math.max(0.12, Math.min(1, 0.98 * damageMult));
       } else {
@@ -640,12 +783,15 @@ export function generateCave(seedString) {
     }
 
     for (let y = 1; y <= SIZE_Y - 2; y++) {
+      const yOff = y * SY_STRIDE;
       for (let z = zStart; z <= zEnd; z++) {
+        const yzOff = yOff + z * SIZE_X;
         for (let x = xStart; x <= xEnd; x++) {
-          const d0 = density[idx(x, y, z)] > 0;
+          const ci = yzOff + x;
+          const d0 = density[ci] > 0;
 
           if (x + 1 < SIZE_X) {
-            const dx = density[idx(x + 1, y, z)] > 0;
+            const dx = density[ci + 1] > 0;
             if (d0 !== dx) {
               const v0 = getVert(x, y - 1, z - 1);
               const v1 = getVert(x, y,     z - 1);
@@ -657,7 +803,7 @@ export function generateCave(seedString) {
           }
 
           if (y + 1 < SIZE_Y) {
-            const dy = density[idx(x, y + 1, z)] > 0;
+            const dy = density[ci + SY_STRIDE] > 0;
             if (d0 !== dy) {
               const v0 = getVert(x - 1, y, z - 1);
               const v1 = getVert(x - 1, y, z    );
@@ -669,7 +815,7 @@ export function generateCave(seedString) {
           }
 
           if (z + 1 < SIZE_Z) {
-            const dz = density[idx(x, y, z + 1)] > 0;
+            const dz = density[ci + SIZE_X] > 0;
             if (d0 !== dz) {
               const v0 = getVert(x - 1, y - 1, z);
               const v1 = getVert(x,     y - 1, z);
@@ -694,6 +840,7 @@ export function generateCave(seedString) {
       geo.computeVertexNormals();
 
       const mesh = new THREE.Mesh(geo, terrainMaterials.byId[m]);
+      mesh.userData.matId = m;
       cGroup.add(mesh);
     }
 
@@ -729,76 +876,120 @@ export function generateCave(seedString) {
     }
   }
 
-  function raycastMineCone(origin, dir, maxDist = 3.5) {
-    const step = 0.08;
-    for (let t = 0.2; t <= maxDist; t += step) {
-      const px = origin.x + dir.x * t;
-      const py = origin.y + dir.y * t;
-      const pz = origin.z + dir.z * t;
-      if (sampleDensity(px, py, pz) > 0) {
-        const coneCenterX = px + dir.x * 0.35;
-        const coneCenterY = py + dir.y * 0.35;
-        const coneCenterZ = pz + dir.z * 0.35;
+  // --- Exact Visual-Mesh Raycaster for Pickaxe (100% aligned with visible triangles!) ---
+  const _raycaster = new THREE.Raycaster();
+  const _nearbyMeshes = [];
 
-        const gx0 = Math.round(worldToGridX(coneCenterX));
-        const gy0 = Math.round(worldToGridY(coneCenterY));
-        const gz0 = Math.round(worldToGridZ(coneCenterZ));
+  function raycastMineCone(origin, dir, maxDist = 3.6) {
+    // Gather only chunks within reach so raycasting against exact visual triangles takes <0.1ms
+    const minCX = Math.max(0, Math.floor((worldToGridX(origin.x - maxDist - 1.5)) / CHUNK_SIZE));
+    const maxCX = Math.min(chunksX - 1, Math.floor((worldToGridX(origin.x + maxDist + 1.5)) / CHUNK_SIZE));
+    const minCZ = Math.max(0, Math.floor((worldToGridZ(origin.z - maxDist - 1.5)) / CHUNK_SIZE));
+    const maxCZ = Math.min(chunksZ - 1, Math.floor((worldToGridZ(origin.z + maxDist + 1.5)) / CHUNK_SIZE));
 
-        const coneRadius = 1.08;
-        const candidates = [];
+    _nearbyMeshes.length = 0;
+    for (let cz = minCZ; cz <= maxCZ; cz++) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        const cg = chunkGroups[cz * chunksX + cx];
+        if (!cg) continue;
+        for (const mesh of cg.children) {
+          if (mesh.userData.matId !== MAT_BEDROCK) {
+            _nearbyMeshes.push(mesh);
+          }
+        }
+      }
+    }
+    if (_nearbyMeshes.length === 0) return null;
 
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dz = -1; dz <= 1; dz++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              const cx = gx0 + dx;
-              const cy = gy0 + dy;
-              const cz = gz0 + dz;
-              if (!inInterior(cx, cy, cz)) continue;
-              const ci = idx(cx, cy, cz);
-              if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
+    _raycaster.set(origin, dir);
+    _raycaster.near = 0.05;
+    _raycaster.far = maxDist;
+    const hits = _raycaster.intersectObjects(_nearbyMeshes, false);
+    if (hits.length === 0) return null;
 
-              const wx = gridToWorldX(cx);
-              const wy = gridToWorldY(cy);
-              const wz = gridToWorldZ(cz);
+    const hit = hits[0];
+    const p = hit.point;
+    // Push slightly inward along the ray + opposite of the hit triangle's normal to land squarely in solid voxels
+    const fn = hit.face ? hit.face.normal : null;
+    const inX = fn ? (dir.x * 0.22 - fn.x * 0.28) : dir.x * 0.35;
+    const inY = fn ? (dir.y * 0.22 - fn.y * 0.28) : dir.y * 0.35;
+    const inZ = fn ? (dir.z * 0.22 - fn.z * 0.28) : dir.z * 0.35;
 
-              const distToCenter = Math.hypot(wx - coneCenterX, wy - coneCenterY, wz - coneCenterZ);
-              if (distToCenter > coneRadius) continue;
+    const coneCenterX = p.x + inX;
+    const coneCenterY = p.y + inY;
+    const coneCenterZ = p.z + inZ;
 
-              const vx = wx - origin.x;
-              const vy = wy - origin.y;
-              const vz = wz - origin.z;
-              const vLen = Math.hypot(vx, vy, vz);
-              if (vLen > maxDist + 0.95) continue;
-              const cosAngle = (vx * dir.x + vy * dir.y + vz * dir.z) / Math.max(0.001, vLen);
-              if (cosAngle < 0.78 && distToCenter > 0.72) continue;
+    const gx0 = Math.round(worldToGridX(coneCenterX));
+    const gy0 = Math.round(worldToGridY(coneCenterY));
+    const gz0 = Math.round(worldToGridZ(coneCenterZ));
 
-              candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter });
+    // At 2x finer LoD (0.64m x 0.56m), a compact 0.92m cone cleanly scoops ~4-8 fine voxels per swing!
+    const coneRadius = 0.92;
+    const candidates = [];
+
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const cx = gx0 + dx;
+          const cy = gy0 + dy;
+          const cz = gz0 + dz;
+          if (!inInterior(cx, cy, cz)) continue;
+          const ci = idx(cx, cy, cz);
+          if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
+
+          const wx = gridToWorldX(cx);
+          const wy = gridToWorldY(cy);
+          const wz = gridToWorldZ(cz);
+
+          const distToCenter = Math.hypot(wx - coneCenterX, wy - coneCenterY, wz - coneCenterZ);
+          if (distToCenter > coneRadius) continue;
+
+          candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter });
+        }
+      }
+    }
+
+    // Fallback: if visual vertex jitter placed the struck face slightly past coneRadius, grab closest solid node
+    if (candidates.length === 0) {
+      let best = null;
+      let bestD = 1.4;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const cx = gx0 + dx, cy = gy0 + dy, cz = gz0 + dz;
+            if (!inInterior(cx, cy, cz)) continue;
+            const ci = idx(cx, cy, cz);
+            if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
+            const d = Math.hypot(gridToWorldX(cx) - p.x, gridToWorldY(cy) - p.y, gridToWorldZ(cz) - p.z);
+            if (d < bestD) {
+              bestD = d;
+              best = { gx: cx, gy: cy, gz: cz, d };
             }
           }
         }
-
-        if (candidates.length === 0) return null;
-        candidates.sort((a, b) => a.d - b.d);
-
-        const cells = candidates.slice(0, 4).map((c) => [c.gx, c.gy, c.gz]);
-        return {
-          cells,
-          hitPos: new THREE.Vector3(px, py, pz),
-        };
       }
+      if (best) candidates.push(best);
     }
-    return null;
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => a.d - b.d);
+
+    const cells = candidates.slice(0, 8).map((c) => [c.gx, c.gy, c.gz]);
+    return {
+      cells,
+      hitPos: p.clone(),
+    };
   }
 
   function mineVoxels(cells) {
     if (!Array.isArray(cells) || cells.length === 0) {
-      return { affected: [], broken: [], primaryMat: MAT_DIRT };
+      return { affected: [], broken: [], primaryMat: MAT_STONE };
     }
 
     const dirty = new Set();
     const affected = [];
     const broken = [];
-    let primaryMat = MAT_DIRT;
+    let primaryMat = MAT_STONE;
     let minX = SIZE_X, maxX = 0, minY = SIZE_Y, maxY = 0, minZ = SIZE_Z, maxZ = 0;
 
     for (const [gx, gy, gz] of cells) {
@@ -864,12 +1055,14 @@ export function generateCave(seedString) {
 
     for (let y = minY; y <= maxY; y++) {
       const cy = gridToWorldY(y);
+      const yOff = y * SY_STRIDE;
       for (let z = minZ; z <= maxZ; z++) {
         const cz = gridToWorldZ(z);
+        const yzOff = yOff + z * SIZE_X;
         for (let x = minX; x <= maxX; x++) {
           const cx = gridToWorldX(x);
           const dist = Math.hypot(cx - wx, cy - wy, cz - wz);
-          const i = idx(x, y, z);
+          const i = yzOff + x;
           const mat = materialType[i];
 
           if (mat === MAT_IRON || mat === MAT_BEDROCK) continue;
@@ -914,7 +1107,7 @@ export function generateCave(seedString) {
   }
 
   const _lightNorm = new THREE.Vector3();
-  function pushPointOutOfTerrain(pos, clearance = 0.34) {
+  function pushPointOutOfTerrain(pos, clearance = 0.30) {
     for (let iter = 0; iter < 5; iter++) {
       sampleAirNormal(pos.x, pos.y, pos.z, _lightNorm);
       const d = sampleDensity(
@@ -922,8 +1115,8 @@ export function generateCave(seedString) {
         pos.y - _lightNorm.y * clearance,
         pos.z - _lightNorm.z * clearance
       );
-      if (d > 0) {
-        pos.addScaledVector(_lightNorm, Math.min(0.28, d * 0.45 + 0.03));
+      if (d > -0.04) {
+        pos.addScaledVector(_lightNorm, Math.min(0.22, (d + 0.04) * 0.36 + 0.02));
       } else {
         break;
       }
@@ -932,57 +1125,62 @@ export function generateCave(seedString) {
   }
 
   function findFloorY(wx, wz, startY) {
-    for (let y = startY; y >= gridToWorldY(1); y -= 0.04) {
+    for (let y = startY; y >= gridToWorldY(2); y -= 0.03) {
       if (sampleDensity(wx, y, wz) > 0) return y + 0.04;
     }
     return gridToWorldY(spawnFloorY);
   }
 
-  const spawnAX = gridToWorldX(centerX - 1.1);
-  const spawnBX = gridToWorldX(centerX + 1.1);
-  const spawnZ = gridToWorldZ(centerZ);
-  const spawnPoints = [
-    new THREE.Vector3(spawnAX, findFloorY(spawnAX, spawnZ, gridToWorldY(spawnFloorY + 2.5)), spawnZ),
-    new THREE.Vector3(spawnBX, findFloorY(spawnBX, spawnZ, gridToWorldY(spawnFloorY + 2.5)), spawnZ),
-  ];
+  // 4 distinct spawn points arranged in a circle inside the central cavern (facing inward!)
+  const spawnRadius = 1.65;
+  const spawnPoints = [];
+  for (let s = 0; s < 4; s++) {
+    const ang = (s / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const wx = gridToWorldX(centerX) + Math.cos(ang) * spawnRadius;
+    const wz = gridToWorldZ(centerZ) + Math.sin(ang) * spawnRadius;
+    const wy = findFloorY(wx, wz, gridToWorldY(spawnFloorY + 4));
+    // Yaw facing inward toward chamber center
+    const yawToCenter = Math.atan2(wx - gridToWorldX(centerX), wz - gridToWorldZ(centerZ));
+    spawnPoints.push({ pos: new THREE.Vector3(wx, wy, wz), yaw: yawToCenter });
+  }
 
-  // --- Jitter-Free 65-Degree Slope Capsule Collision ---
+  // --- Tight, Zero-Head-Clipping, Jitter-Free 65-Degree Slope Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
 
-  /**
-   * Lightweight check whether a stationary grounded player still has walkable support underneath
-   * without perturbing their coordinates (eliminates edge-standing micro-jitter completely).
-   */
+  // Slightly negative surface margin (-0.06) accounts for clamped visual vertex overhang
+  // so the camera/head can NEVER clip inside a visual voxel face!
+  const VISUAL_MARGIN = -0.06;
+
   function hasWalkableSupport(pos) {
-    const footR = 0.36;
+    const footR = 0.38;
     sampleAirNormal(pos.x, pos.y + footR, pos.z, _n);
     if (_n.y < WALKABLE_NORMAL_Y) return false;
-    // Check slightly below current foot contact (0.08m tolerance)
     const d = sampleDensity(
       pos.x - _n.x * footR,
       pos.y + footR - _n.y * footR - 0.08,
       pos.z - _n.z * footR
     );
-    return d > -0.02;
+    return d > VISUAL_MARGIN - 0.04;
   }
 
   function resolvePlayerCapsule(pos, vel, wasGrounded) {
     let grounded = false;
     let groundNormalY = 1.0;
 
-    // 1. Torso & head collision (clean proportional push, zero constant overshoot bias)
+    // 1. Torso & Head spheres (centered directly on EYE_HEIGHT=1.50 with generous 0.42m clearance
+    //    against the visual margin so the camera near-plane NEVER pokes inside terrain!)
     const upperSpheres = [
-      { yOff: 0.92, r: 0.35 },
-      { yOff: 1.38, r: 0.33 },
+      { yOff: 0.92, r: 0.40 },
+      { yOff: 1.50, r: 0.42 },
     ];
-    for (let iter = 0; iter < 3; iter++) {
+    for (let iter = 0; iter < 4; iter++) {
       for (const s of upperSpheres) {
         _sc.set(pos.x, pos.y + s.yOff, pos.z);
         sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
-        const pen = sampleDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r);
+        const pen = sampleDensity(_sc.x - _n.x * s.r, _sc.y - _n.y * s.r, _sc.z - _n.z * s.r) - VISUAL_MARGIN;
         if (pen > 0.002) {
-          const push = Math.min(0.20, pen * 0.48);
+          const push = Math.min(0.18, pen * 0.38);
           pos.addScaledVector(_n, push);
           const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
           if (vn < 0) {
@@ -994,15 +1192,15 @@ export function generateCave(seedString) {
       }
     }
 
-    // 2. Foot sphere collision (65-degree walkable vs steep-wall separation, deadzone prevents edge chatter)
-    const footR = 0.36;
+    // 2. Foot sphere collision (65-degree walkable vs steep-wall separation)
+    const footR = 0.38;
     for (let iter = 0; iter < 4; iter++) {
       _sc.set(pos.x, pos.y + footR, pos.z);
       sampleAirNormal(_sc.x, _sc.y, _sc.z, _n);
-      const pen = sampleDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR);
+      const pen = sampleDensity(_sc.x - _n.x * footR, _sc.y - _n.y * footR, _sc.z - _n.z * footR) - VISUAL_MARGIN;
 
       if (pen > 0.002) {
-        const push = Math.min(0.20, pen * 0.48);
+        const push = Math.min(0.18, pen * 0.38);
         if (_n.y >= WALKABLE_NORMAL_Y) {
           pos.y += push / Math.max(0.45, _n.y);
           grounded = true;
@@ -1018,8 +1216,7 @@ export function generateCave(seedString) {
           }
         }
       } else {
-        if (pen > -0.025 && _n.y >= WALKABLE_NORMAL_Y && vel.y <= 0.1) {
-          // Resting cleanly right on the surface without oscillating
+        if (pen > -0.03 && _n.y >= WALKABLE_NORMAL_Y && vel.y <= 0.1) {
           grounded = true;
           groundNormalY = _n.y;
           if (vel.y < 0) vel.y = 0;
@@ -1028,7 +1225,7 @@ export function generateCave(seedString) {
       }
     }
 
-    // 3. Downhill ground-snap ONLY while moving horizontally (uses consistent foot-sphere normal!)
+    // 3. Downhill ground-snap ONLY while moving horizontally
     const horizSpeed = Math.hypot(vel.x, vel.z);
     if (!grounded && wasGrounded && vel.y <= 0.15 && horizSpeed > 0.06) {
       const maxSnap = 0.22;
@@ -1038,7 +1235,7 @@ export function generateCave(seedString) {
           pos.x - _n.x * footR,
           y + footR - _n.y * footR,
           pos.z - _n.z * footR
-        );
+        ) - VISUAL_MARGIN;
         if (footAt(pos.y - maxSnap) > 0) {
           let lo = pos.y - maxSnap;
           let hi = pos.y;
@@ -1068,7 +1265,7 @@ export function generateCave(seedString) {
     vel.y -= gravity * dt;
 
     const speed = vel.length();
-    const steps = Math.max(1, Math.min(6, Math.ceil((speed * dt) / 0.18)));
+    const steps = Math.max(1, Math.min(6, Math.ceil((speed * dt) / 0.15)));
     const subDt = dt / steps;
     let grounded = false;
     let floorNormalY = 0;
@@ -1082,10 +1279,10 @@ export function generateCave(seedString) {
           pos.x - _projNorm.x * radius,
           pos.y - _projNorm.y * radius,
           pos.z - _projNorm.z * radius
-        );
+        ) - VISUAL_MARGIN;
 
         if (pen > 0.002) {
-          const push = Math.min(0.22, pen * 0.52);
+          const push = Math.min(0.18, pen * 0.42);
           if (_projNorm.y >= 0.52) {
             pos.y += push / _projNorm.y;
             grounded = true;
@@ -1121,12 +1318,12 @@ export function generateCave(seedString) {
   function stepFireballProjectile(pos, vel, dt, gravity = 22.0, radius = 0.22) {
     vel.y -= gravity * dt;
     const speed = vel.length();
-    const steps = Math.max(1, Math.min(8, Math.ceil((speed * dt) / 0.16)));
+    const steps = Math.max(1, Math.min(8, Math.ceil((speed * dt) / 0.14)));
     const subDt = dt / steps;
 
     for (let s = 0; s < steps; s++) {
       pos.addScaledVector(vel, subDt);
-      if (sampleDensity(pos.x, pos.y, pos.z) > -0.05) {
+      if (sampleDensity(pos.x, pos.y, pos.z) > VISUAL_MARGIN) {
         sampleAirNormal(pos.x, pos.y, pos.z, _projNorm);
         pos.addScaledVector(_projNorm, radius * 0.35);
         return true;

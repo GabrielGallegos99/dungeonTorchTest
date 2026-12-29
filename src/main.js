@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { generateCave, MAT_DIRT, MAT_STONE, MAT_IRON } from './dungeon.js';
+import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { createTorch, createFireball, createExplosionEffect, createHitChipsEffect } from './torch.js';
-import { createRoomConnection, generateRoomCode } from './network.js';
+import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -43,14 +43,14 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
-// Gentler dark distance fog so the Torch's long slow-tapering beam reaches deep down caverns
-scene.fog = new THREE.FogExp2(0x030305, 0.046);
+scene.fog = new THREE.FogExp2(0x030305, 0.044);
 
+// Near plane = 0.05 prevents near-clipping on close cave rock
 const camera = new THREE.PerspectiveCamera(
   72,
   window.innerWidth / window.innerHeight,
-  0.08,
-  72
+  0.05,
+  75
 );
 scene.add(camera);
 
@@ -62,13 +62,15 @@ const FIREBALL_BLAST_RADIUS = 2.78;
 const FIREBALL_GRAVITY = 22.0;
 const FIREBALL_MAX_LIFE = 5.0;
 const TORCH_PICKUP_RANGE = 2.6;
-const PICKAXE_REACH = 3.5;
+const PICKAXE_REACH = 3.6;
 
+const PARTNER_CLOAK_PALETTE = [0x4f5b6e, 0x475e4b, 0x6b454b, 0x6e5c42];
+
+const remotePlayers = new Map(); // peerId -> RemotePlayer instance
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const activeEffects = [];
 
-// Ordered, deduplicated terrain operations so multi-hit Stone (2 HP) & Iron (4 HP) stay 100% synced
 const appliedOpIds = new Set();
 const terrainOps = []; // { op: 'b'|'m', oid, ... }
 let localEntitySeq = 0;
@@ -78,6 +80,33 @@ const _tmpLightPos = new THREE.Vector3();
 function makeEntityId(prefix) {
   const uid = net ? net.selfId : 'local';
   return `${prefix}_${uid}_${++localEntitySeq}`;
+}
+
+function clearRemotePlayers() {
+  for (const rp of remotePlayers.values()) {
+    scene.remove(rp.root);
+    rp.dispose();
+  }
+  remotePlayers.clear();
+}
+
+function getOrCreateRemotePlayer(peerId) {
+  let rp = remotePlayers.get(peerId);
+  if (!rp) {
+    const colorIdx = hashString(peerId) % PARTNER_CLOAK_PALETTE.length;
+    rp = createRemotePlayer({ cloakColor: PARTNER_CLOAK_PALETTE[colorIdx] });
+    scene.add(rp.root);
+    remotePlayers.set(peerId, rp);
+  }
+  return rp;
+}
+
+function removeRemotePlayer(peerId) {
+  const rp = remotePlayers.get(peerId);
+  if (!rp) return;
+  scene.remove(rp.root);
+  rp.dispose();
+  remotePlayers.delete(peerId);
 }
 
 function clearWorldEntities() {
@@ -95,8 +124,24 @@ function clearWorldEntities() {
   }
   activeFireballs.clear();
 
+  // Finish & free any remaining particle effects cleanly
+  for (const eff of activeEffects) {
+    eff.update(99);
+  }
+  activeEffects.length = 0;
+
   appliedOpIds.clear();
   terrainOps.length = 0;
+}
+
+function disposeActiveCave() {
+  clearWorldEntities();
+  clearRemotePlayers();
+  if (activeCave) {
+    scene.remove(activeCave.mesh);
+    activeCave.dispose();
+    activeCave = null;
+  }
 }
 
 function spawnDroppedTorch(id, pos, vel) {
@@ -183,7 +228,7 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
 function chipColorForMaterial(mat) {
   if (mat === MAT_IRON) return 0x9eb2cc;
   if (mat === MAT_STONE) return 0x676b73;
-  return 0x6b4b32; // Dirt
+  return 0x6b4b32;
 }
 
 function applyMineCone(opId, cells, hx, hy, hz, { silent = false } = {}) {
@@ -242,7 +287,7 @@ function updateHotbarUI({ hasTorch, selectedSlot }) {
   slotTorchSub.textContent = hasTorch ? 'Bright' : 'Dropped';
 }
 
-// --- Local & Remote Players ---
+// --- Local Player ---
 const localPlayer = createLocalPlayer(camera, canvas, {
   onInventoryChange: updateHotbarUI,
   onThrowTorch(origin, vel) {
@@ -294,9 +339,6 @@ const localPlayer = createLocalPlayer(camera, canvas, {
   },
 });
 
-const remotePlayer = createRemotePlayer();
-scene.add(remotePlayer.root);
-
 function round3(n) {
   return Math.round(n * 1000) / 1000;
 }
@@ -321,10 +363,10 @@ function buildCave(seedNum) {
   activeCave = generateCave(fullSeed);
   scene.add(activeCave.mesh);
 
-  const spawnIndex = isHost ? 0 : 1;
-  const spawnPos = activeCave.spawnPoints[spawnIndex] || activeCave.spawnPoints[0];
-  const spawnYaw = isHost ? -Math.PI / 2 : Math.PI / 2;
-  localPlayer.spawnAt(spawnPos, spawnYaw);
+  // Pick a distinct spawn slot (0 for host, 1..3 for joiners based on session ID hash)
+  const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
+  const sp = activeCave.spawnPoints[slotIndex] || activeCave.spawnPoints[0];
+  localPlayer.spawnAt(sp.pos, sp.yaw);
   localPlayer.resetInventory();
 
   hudSeedText.textContent = `Cave #${caveSeedNum}`;
@@ -347,12 +389,12 @@ function sendWorldSnapshot() {
   net.sendEvent({
     kind: 'world_sync',
     seedNum: caveSeedNum,
-    ops: terrainOps.slice(-160),
+    ops: terrainOps.slice(-180),
     torches,
   });
 }
 
-function handleGameEvent(evt) {
+function handleGameEvent(evt, senderId) {
   if (!inGame || !evt) return;
 
   if (evt.kind === 'torch_throw') {
@@ -364,7 +406,7 @@ function handleGameEvent(evt) {
   } else if (evt.kind === 'torch_pickup') {
     removeDroppedTorch(evt.tid);
   } else if (evt.kind === 'fb_cast') {
-    remotePlayer.triggerSwing();
+    remotePlayers.get(senderId)?.triggerSwing();
     spawnFireball(
       evt.fid,
       new THREE.Vector3(evt.x, evt.y, evt.z),
@@ -374,10 +416,10 @@ function handleGameEvent(evt) {
   } else if (evt.kind === 'fb_explode') {
     triggerExplosion(evt.fid, evt.x, evt.y, evt.z, evt.r || FIREBALL_BLAST_RADIUS);
   } else if (evt.kind === 'mine_cone') {
-    remotePlayer.triggerSwing();
+    remotePlayers.get(senderId)?.triggerSwing();
     applyMineCone(evt.mid || evt.eid, evt.cells, evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
-    remotePlayer.triggerSwing();
+    remotePlayers.get(senderId)?.triggerSwing();
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.ops)) {
       for (const item of evt.ops) {
@@ -396,13 +438,14 @@ function handleGameEvent(evt) {
   }
 }
 
-function updateConnectionUI(connected, modeLabel) {
-  if (connected) {
+function updateConnectionUI(peerCount, modeLabel) {
+  const totalPlayers = Math.min(MAX_PLAYERS, 1 + peerCount);
+  if (peerCount > 0) {
     hudStatusDot.className = 'dot connected';
-    hudStatusText.textContent = `2/2 Players Connected (${modeLabel})`;
+    hudStatusText.textContent = `${totalPlayers}/${MAX_PLAYERS} Players (${modeLabel})`;
   } else {
     hudStatusDot.className = 'dot waiting';
-    hudStatusText.textContent = `Waiting for 2nd player... (${modeLabel})`;
+    hudStatusText.textContent = `1/${MAX_PLAYERS} Players — Waiting... (${modeLabel})`;
   }
 }
 
@@ -439,6 +482,7 @@ function enterRoom(code, hostRole) {
     net.destroy();
     net = null;
   }
+  clearRemotePlayers();
 
   inGame = true;
   isHost = hostRole;
@@ -449,18 +493,13 @@ function enterRoom(code, hostRole) {
   url.searchParams.set('room', cleanCode);
   window.history.replaceState({}, '', url.toString());
 
-  buildCave(1);
-  updateConnectionUI(false, 'Connecting relay...');
-
   net = createRoomConnection(cleanCode, {
-    onConnectionChange(connected, modeLabel) {
-      updateConnectionUI(connected, modeLabel);
-      if (connected) {
+    onConnectionChange(peerCount, modeLabel) {
+      updateConnectionUI(peerCount, modeLabel);
+      if (peerCount > 0) {
         net?.sendHello(caveSeedNum);
         net?.sendState(localPlayer.getNetworkState());
         sendWorldSnapshot();
-      } else {
-        remotePlayer.hide();
       }
     },
     onPeerJoinedRaw() {
@@ -468,7 +507,14 @@ function enterRoom(code, hostRole) {
       net?.sendState(localPlayer.getNetworkState());
       sendWorldSnapshot();
     },
-    onPeerHello(msg) {
+    onPeerLeave(peerId) {
+      removeRemotePlayer(peerId);
+    },
+    onRoomFull() {
+      const fullCode = activeRoomCode;
+      leaveRoom(`Room ${fullCode} is full (${MAX_PLAYERS}/${MAX_PLAYERS} players). Create a new cave or try another code.`);
+    },
+    onPeerHello(_peerId, msg) {
       if (typeof msg.seedNum === 'number' && msg.seedNum > caveSeedNum) {
         buildCave(msg.seedNum);
       } else if (typeof msg.seedNum === 'number' && msg.seedNum < caveSeedNum) {
@@ -482,11 +528,15 @@ function enterRoom(code, hostRole) {
         buildCave(seedNum);
       }
     },
-    onRemoteState(state) {
-      remotePlayer.applyNetworkState(state);
+    onRemoteState(peerId, state) {
+      const rp = getOrCreateRemotePlayer(peerId);
+      rp.applyNetworkState(state);
     },
     onGameEvent: handleGameEvent,
   });
+
+  buildCave(1);
+  updateConnectionUI(0, 'Connecting relay...');
 
   setTimeout(() => net?.sendHello(caveSeedNum), 150);
 
@@ -494,20 +544,30 @@ function enterRoom(code, hostRole) {
   localPlayer.requestLock();
 }
 
-function leaveRoom() {
+/**
+ * Cleanly leaves the room and deletes/disposes all cave state & relay subscriptions.
+ * When all players abandon a cave, zero server/relay state remains.
+ */
+function leaveRoom(noticeText = null) {
   if (document.pointerLockElement === canvas) {
     document.exitPointerLock();
   }
   net?.destroy();
   net = null;
-  remotePlayer.hide();
-  clearWorldEntities();
+  disposeActiveCave();
+
   inGame = false;
   activeRoomCode = null;
 
   const url = new URL(window.location.href);
   url.searchParams.delete('room');
   window.history.replaceState({}, '', url.toString());
+
+  if (noticeText) {
+    lobbyNote.textContent = noticeText;
+  } else {
+    lobbyNote.textContent = `Up to ${MAX_PLAYERS} players per cave. Abandoned caves are cleaned up automatically.`;
+  }
 
   updateOverlays();
 }
@@ -593,6 +653,13 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// Clean up cave memory & relay subscriptions if the browser tab is closed
+window.addEventListener('pagehide', () => {
+  net?.destroy();
+  net = null;
+  disposeActiveCave();
+});
+
 // --- Invite Link Auto-Join ---
 const initialParams = new URLSearchParams(window.location.search);
 const urlRoom = initialParams.get('room');
@@ -603,10 +670,6 @@ if (urlRoom) {
     lobbyNote.textContent = `Invite detected for room ${clean}. Joining...`;
     enterRoom(clean, false);
   }
-} else {
-  activeRoomCode = 'PREVIEW';
-  buildCave(1);
-  activeRoomCode = null;
 }
 
 // --- Main Loop ---
@@ -622,9 +685,11 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.08);
   const elapsed = clock.elapsedTime;
 
-  if (inGame) {
+  if (inGame && activeCave) {
     localPlayer.update(dt, elapsed, activeCave);
-    remotePlayer.update(dt, elapsed);
+    for (const rp of remotePlayers.values()) {
+      rp.update(dt, elapsed);
+    }
 
     for (const t of droppedTorches.values()) {
       if (t.asleep) {
@@ -651,7 +716,7 @@ function animate() {
       t.torch.update(elapsed);
 
       _tmpLightPos.set(t.pos.x, t.pos.y + 0.42, t.pos.z);
-      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.34);
+      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.30);
       t.worldLight.position.copy(_tmpLightPos);
     }
 
@@ -662,7 +727,7 @@ function animate() {
       f.fb.update(elapsed);
 
       _tmpLightPos.copy(f.pos);
-      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.28);
+      activeCave.pushPointOutOfTerrain(_tmpLightPos, 0.26);
       f.worldLight.position.copy(_tmpLightPos);
 
       if (impacted || f.age >= FIREBALL_MAX_LIFE) {
@@ -678,10 +743,8 @@ function animate() {
             z: bz,
             r: FIREBALL_BLAST_RADIUS,
           });
-          triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
-        } else {
-          triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
         }
+        triggerExplosion(f.id, bx, by, bz, FIREBALL_BLAST_RADIUS);
       }
     }
 
@@ -691,7 +754,7 @@ function animate() {
       }
     }
 
-    if (localPlayer.isLocked() && localPlayer.getActiveItem() === 'pickaxe' && activeCave) {
+    if (localPlayer.isLocked() && localPlayer.getActiveItem() === 'pickaxe') {
       const { origin, dir } = localPlayer.getAimRay();
       const target = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
       crosshair.classList.toggle('can-mine', Boolean(target));
@@ -718,10 +781,6 @@ function animate() {
       net.sendHello(caveSeedNum);
     }
   } else {
-    camera.position.y = localPlayer.position.y + 1.50;
-    camera.rotation.order = 'YXZ';
-    camera.rotation.y = elapsed * 0.12;
-    camera.rotation.x = -0.05;
     localPlayer.updateTorch(elapsed);
   }
 

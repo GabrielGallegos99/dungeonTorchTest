@@ -8,15 +8,15 @@ function lerpAngle(current, target, alpha) {
 }
 
 /**
- * Barebones low-poly co-op partner model syncing 3D movement, jumping,
- * held item (Torch / Fire Staff / Pickaxe / Empty), and swing/cast animation.
+ * Barebones low-poly co-op partner model (supports up to 4 distinct players in a room)
+ * syncing 3D movement, jumping, held item (Torch / Fire Staff / Pickaxe / Empty), and swing animation.
  */
-export function createRemotePlayer() {
+export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
   const root = new THREE.Group();
   root.visible = false;
 
   const cloakMat = new THREE.MeshStandardMaterial({
-    color: 0x4f5b6e,
+    color: cloakColor,
     flatShading: true,
     roughness: 0.9,
   });
@@ -27,27 +27,34 @@ export function createRemotePlayer() {
     roughness: 0.88,
   });
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.92, 0.32), cloakMat);
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: 0x1b1d24,
+    flatShading: true,
+    roughness: 0.9,
+  });
+
+  const bodyGeo = new THREE.BoxGeometry(0.54, 0.92, 0.32);
+  const body = new THREE.Mesh(bodyGeo, cloakMat);
   body.position.y = 0.86;
   root.add(body);
 
-  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.42, 0.21), cloakMat);
+  const legGeo = new THREE.BoxGeometry(0.19, 0.42, 0.21);
+  const leftLeg = new THREE.Mesh(legGeo, cloakMat);
   leftLeg.position.set(-0.14, 0.21, 0);
   root.add(leftLeg);
 
-  const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.42, 0.21), cloakMat);
+  const rightLeg = new THREE.Mesh(legGeo, cloakMat);
   rightLeg.position.set(0.14, 0.21, 0);
   root.add(rightLeg);
 
   const headPivot = new THREE.Group();
   headPivot.position.y = 1.50;
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), headMat);
+  const headGeo = new THREE.BoxGeometry(0.35, 0.35, 0.35);
+  const head = new THREE.Mesh(headGeo, headMat);
   headPivot.add(head);
 
-  const visor = new THREE.Mesh(
-    new THREE.BoxGeometry(0.27, 0.08, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0x1b1d24, flatShading: true, roughness: 0.9 })
-  );
+  const visorGeo = new THREE.BoxGeometry(0.27, 0.08, 0.08);
+  const visor = new THREE.Mesh(visorGeo, visorMat);
   visor.position.set(0, 0.03, -0.16);
   headPivot.add(visor);
   root.add(headPivot);
@@ -55,7 +62,8 @@ export function createRemotePlayer() {
   const armPivot = new THREE.Group();
   armPivot.position.set(0.34, 1.20, -0.05);
 
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.44, 0.15), cloakMat);
+  const armGeo = new THREE.BoxGeometry(0.15, 0.44, 0.15);
+  const arm = new THREE.Mesh(armGeo, cloakMat);
   arm.position.set(0, -0.14, -0.14);
   arm.rotation.x = Math.PI * 0.32;
   armPivot.add(arm);
@@ -152,11 +160,26 @@ export function createRemotePlayer() {
     if (staff.group.visible) staff.update(elapsed);
   }
 
+  function dispose() {
+    bodyGeo.dispose();
+    legGeo.dispose();
+    headGeo.dispose();
+    visorGeo.dispose();
+    armGeo.dispose();
+    cloakMat.dispose();
+    headMat.dispose();
+    visorMat.dispose();
+    torch.dispose();
+    staff.dispose();
+    pickaxe.dispose();
+  }
+
   return {
     root,
     applyNetworkState,
     triggerSwing,
     hide,
     update,
+    dispose,
   };
 }

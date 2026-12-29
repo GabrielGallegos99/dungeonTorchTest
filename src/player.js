@@ -254,8 +254,12 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     syncCamera(0);
   }
 
-  function syncCamera(bobOffset) {
+  function syncCamera(bobOffset, cave = null) {
     camera.position.set(position.x, smoothEyeY + bobOffset - landingDip, position.z);
+    if (cave) {
+      // Belt-and-suspenders guard: keep camera lens strictly in open air away from any acute voxel face
+      cave.pushPointOutOfTerrain(camera.position, 0.24);
+    }
     camera.rotation.order = 'YXZ';
     camera.rotation.y = yaw;
     camera.rotation.x = pitch;
@@ -388,7 +392,7 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     }
     const bobScale = grounded ? Math.min(1, actualHorizSpeed / MOVE_SPEED) : 0;
     const headBob = Math.sin(bobTimer) * 0.038 * bobScale;
-    syncCamera(headBob);
+    syncCamera(headBob, cave);
 
     const swayX = Math.cos(bobTimer * 0.5) * 0.02 * bobScale;
     const swayY = Math.abs(Math.sin(bobTimer * 0.5)) * -0.02 * bobScale

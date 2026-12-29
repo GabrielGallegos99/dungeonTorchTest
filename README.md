@@ -1,12 +1,13 @@
-# Torchlight — Barebones 2-Player Co-op Cave Prototype
+# Torchlight — Barebones 4-Player Co-op Cave Prototype
 
-A minimal browser-based first-person co-op cave exploration prototype.
+A minimal browser-based first-person co-op cave exploration prototype (up to 4 players).
 
 ## Features
-- **Zero-install browser play** (Three.js + serverless WebRTC P2P via Trystero)
-- **Easy 2-player joining** via a 4-character room code or one-click invite link (`?room=XXXX`)
-- **Seeded low-poly semi-voxel cave generator** with shared layout & wall-sliding collision
-- **Dark atmosphere** lit only by each player's flickering held torch
+- **Zero-install browser play** (Three.js + serverless WebRTC P2P / ephemeral WSS relay fallback)
+- **Easy 4-player joining** via a 4-character room code or one-click invite link (`?room=XXXX`)
+- **Automatic abandoned-cave cleanup** (ephemeral sessions with zero retained broker/server state)
+- **High-LoD multi-tier Surface Nets cave** with Stone, large Dirt pockets, and rare mirror-shiny Iron veins
+- **Dark atmosphere** lit by long-reaching throwable torches, Fire Staff fireballs, and hold-to-mine cone pickaxes
 
 ## Controls
 - `W` `A` `S` `D` / Arrow keys — Move (floaty inertia, walkable up to 65° slopes)
