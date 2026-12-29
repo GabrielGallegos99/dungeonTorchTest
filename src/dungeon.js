@@ -14,7 +14,7 @@ export function hashString(str) {
 }
 
 /**
- * Fast seeded PRNG (Mulberry32) so all 4 players generate the exact same cave.
+ * Fast seeded PRNG (Mulberry32) so all 4 players generate the exact same mega-cave.
  */
 function createRng(seed) {
   let a = seed >>> 0;
@@ -40,30 +40,32 @@ function cellNoise(ix, iy, iz, salt) {
   return ((n >>> 0) / 4294967295) * 2 - 1;
 }
 
-// 2x finer LoD (was 1.15m x 0.92m) + 2x larger area (~61m x 61m vs ~42.5m x 42.5m)
-export const VX = 0.64;
-export const VY = 0.56;
-export const VZ = 0.64;
+// 3x larger playtesting area (~106m x 27.5m x 106m = 11,200 m^2) with fine LoD
+export const VX = 0.72;
+export const VY = 0.64;
+export const VZ = 0.72;
 
-const SIZE_X = 96;
-const SIZE_Y = 30;
-const SIZE_Z = 96;
-const CHUNK_SIZE = 8; // Smaller 8x8 chunks rebuild >2x faster on fireball blasts
+const SIZE_X = 148;
+const SIZE_Y = 44;
+const SIZE_Z = 148;
+const CHUNK_SIZE = 8; // Small 8x8 chunks rebuild cleanly in ~2ms
 
 // Walkable slope cutoff: player only slips on angles steeper than 65 degrees
 export const WALKABLE_NORMAL_Y = Math.cos((65 * Math.PI) / 180);
 
 // Terrain Materials
 export const MAT_BEDROCK = 0;
-export const MAT_DIRT = 1;  // 1 hit from pickaxe or fire staff
-export const MAT_STONE = 2; // 2 hits from pickaxe or fire staff
-export const MAT_IRON = 3;  // 4 hits from pickaxe, immune to fire staff
+export const MAT_DIRT = 1;        // 1 hit from pickaxe or fire staff
+export const MAT_STONE = 2;       // 2 hits from pickaxe or fire staff
+export const MAT_IRON = 3;        // 4 hits from pickaxe, immune to fire staff
+export const MAT_METAL_SHEET = 4; // 4 hits from pickaxe, 1 voxel at a time, immune to fire staff
 
 const MAT_MAX_HP = {
   [MAT_BEDROCK]: 255,
   [MAT_DIRT]: 1,
   [MAT_STONE]: 2,
   [MAT_IRON]: 4,
+  [MAT_METAL_SHEET]: 4,
 };
 
 const CELL_EDGES = [
@@ -77,18 +79,13 @@ const CORNER_OFFSETS = [
   [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
 ];
 
-const CARDINAL_6 = [
-  [1, 0, 0], [-1, 0, 0],
-  [0, 1, 0], [0, -1, 0],
-  [0, 0, 1], [0, 0, -1],
-];
-
 const SY_STRIDE = SIZE_Z * SIZE_X;
 
 /**
- * Generates a 2x-LoD, 2x-size multi-tier cave with smooth Surface Nets terrain,
- * 75% Stone / 25% large Dirt pockets / rare small Iron veins, exact visual mesh raycasting
- * for pickaxe mining, and tight capsule collision preventing camera/head clipping.
+ * Generates a massive 3x-area cave network featuring colossal vaulted caverns mixed with
+ * small tight caves, ~10x-player-size Metal Platforms (Iron hardness, 1-voxel-at-a-time breaking)
+ * with naturally spawned pick-upable torches, and many architectural cut-Stone structures
+ * carved right into the terrain.
  */
 export function generateCave(seedString) {
   const seed = hashString(seedString);
@@ -96,7 +93,7 @@ export function generateCave(seedString) {
 
   const totalCells = SIZE_X * SIZE_Y * SIZE_Z;
   const density = new Float32Array(totalCells).fill(1.0);
-  // Base material = Stone (3x more common than Dirt); large Dirt pockets & rare small Iron veins painted on top
+  // Base rock = Stone (~75%), with large Dirt pockets (~25%) and rare small Iron veins
   const materialType = new Uint8Array(totalCells).fill(MAT_STONE);
   const hp = new Uint8Array(totalCells).fill(MAT_MAX_HP[MAT_STONE]);
   const scorch = new Uint8Array(totalCells);
@@ -160,7 +157,7 @@ export function generateCave(seedString) {
     }
   }
 
-  function addEllipsoid(cx, cy, cz, rx, ry, rz) {
+  function addEllipsoid(cx, cy, cz, rx, ry, rz, mat = null) {
     const x0 = Math.max(2, Math.floor(cx - rx - 1));
     const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx + 1));
     const y0 = Math.max(2, Math.floor(cy - ry - 1));
@@ -188,22 +185,53 @@ export function generateCave(seedString) {
           const val = d * 1.4;
           const clamped = val < -1.0 ? -1.0 : val > 1.0 ? 1.0 : val;
           const i = yzOff + x;
-          if (clamped > density[i]) density[i] = clamped;
+          if (clamped > density[i]) {
+            density[i] = clamped;
+            if (mat !== null && clamped > 0) {
+              materialType[i] = mat;
+              hp[i] = MAT_MAX_HP[mat];
+            }
+          }
         }
       }
     }
   }
 
   /**
-   * Carves an organic winding tunnel connecting two 3D points with smooth slope & headroom.
+   * Stamps a crisp architectural box (solid OR carved air) directly into the terrain
+   * so built stone structures and metal platforms cut cleanly into the organic cave walls.
    */
-  function carveWindingTunnel(r0, r1, widthR = 3.1, heightR = 3.6) {
-    const midX = (r0.x + r1.x) * 0.5 + (rng() - 0.5) * 11;
-    const midZ = (r0.z + r1.z) * 0.5 + (rng() - 0.5) * 11;
-    const midY = (r0.floorY + r1.floorY) * 0.5 + (rng() - 0.5) * 1.5;
+  function fillBox(x0, y0, z0, x1, y1, z1, val, mat = null) {
+    const ix0 = Math.max(2, Math.floor(Math.min(x0, x1)));
+    const ix1 = Math.min(SIZE_X - 3, Math.ceil(Math.max(x0, x1)));
+    const iy0 = Math.max(2, Math.floor(Math.min(y0, y1)));
+    const iy1 = Math.min(SIZE_Y - 3, Math.ceil(Math.max(y0, y1)));
+    const iz0 = Math.max(2, Math.floor(Math.min(z0, z1)));
+    const iz1 = Math.min(SIZE_Z - 3, Math.ceil(Math.max(z0, z1)));
+
+    for (let y = iy0; y <= iy1; y++) {
+      const yOff = y * SY_STRIDE;
+      for (let z = iz0; z <= iz1; z++) {
+        const yzOff = yOff + z * SIZE_X;
+        for (let x = ix0; x <= ix1; x++) {
+          const i = yzOff + x;
+          density[i] = val;
+          if (mat !== null) {
+            materialType[i] = mat;
+            hp[i] = MAT_MAX_HP[mat];
+          }
+        }
+      }
+    }
+  }
+
+  function carveWindingTunnel(r0, r1, widthR = 3.2, heightR = 3.7) {
+    const midX = (r0.x + r1.x) * 0.5 + (rng() - 0.5) * 16;
+    const midZ = (r0.z + r1.z) * 0.5 + (rng() - 0.5) * 16;
+    const midY = (r0.floorY + r1.floorY) * 0.5 + (rng() - 0.5) * 2.0;
 
     const dist = Math.hypot(r1.x - r0.x, r1.z - r0.z);
-    const steps = Math.max(12, Math.ceil(dist * 0.95));
+    const steps = Math.max(14, Math.ceil(dist * 0.85));
 
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
@@ -212,42 +240,30 @@ export function generateCave(seedString) {
       const z = omt * omt * r0.z + 2 * omt * t * midZ + t * t * r1.z;
       const floorY = omt * omt * r0.floorY + 2 * omt * t * midY + t * t * r1.floorY;
 
-      // Subtle width breathing along the tunnel
       const wMod = 1.0 + Math.sin(t * Math.PI * 3 + seed) * 0.14;
       carveEllipsoid(x, floorY + heightR * 0.72, z, widthR * wMod, heightR, widthR * wMod, floorY);
     }
   }
 
-  /**
-   * Carves a meandering natural cave worm branch (dead-end alcove or hidden shortcut loop).
-   */
   function carveWormBranch(startX, startY, startZ, heading, lengthSteps) {
-    let x = startX;
-    let y = startY;
-    let z = startZ;
+    let x = startX, y = startY, z = startZ;
     let yaw = heading;
-    let pitch = (rng() - 0.5) * 0.25;
+    let pitch = (rng() - 0.5) * 0.22;
 
     for (let s = 0; s < lengthSteps; s++) {
-      const r = 2.6 + Math.sin(s * 0.55) * 0.6;
+      const r = 2.4 + Math.sin(s * 0.55) * 0.55;
       carveEllipsoid(x, y + r * 0.85, z, r, r * 1.15, r, y);
 
-      yaw += (rng() - 0.5) * 0.65;
-      pitch = Math.max(-0.28, Math.min(0.28, pitch + (rng() - 0.5) * 0.18));
-      x += Math.cos(yaw) * 2.1;
-      z += Math.sin(yaw) * 2.1;
-      y = Math.max(4.0, Math.min(20.0, y + Math.sin(pitch) * 1.4));
+      yaw += (rng() - 0.5) * 0.6;
+      pitch = Math.max(-0.26, Math.min(0.26, pitch + (rng() - 0.5) * 0.16));
+      x += Math.cos(yaw) * 2.3;
+      z += Math.sin(yaw) * 2.3;
+      y = Math.max(4.5, Math.min(31.0, y + Math.sin(pitch) * 1.5));
 
-      if (x < 7 || x > SIZE_X - 8 || z < 7 || z > SIZE_Z - 8) break;
+      if (x < 9 || x > SIZE_X - 10 || z < 9 || z > SIZE_Z - 10) break;
     }
   }
 
-  /**
-   * Removes isolated floating specks.
-   * During initial generation, trims 0-1 neighbor nubs; during live digging/blasting,
-   * ONLY removes completely disconnected 0-neighbor specks so terrain shaves predictably
-   * without surrounding rock collapsing dramatically.
-   */
   function pruneTinyFloaters(x0, x1, y0, y1, z0, z1, dirtySet = null, strictDisconnectedOnly = false) {
     const minX = Math.max(2, x0);
     const maxX = Math.min(SIZE_X - 3, x1);
@@ -275,7 +291,9 @@ export function generateCave(seedString) {
             if (density[i + SY_STRIDE] > 0) solidNeighbors++;
             if (density[i - SY_STRIDE] > 0) solidNeighbors++;
 
-            const threshold = (strictDisconnectedOnly || materialType[i] === MAT_IRON) ? 0 : 1;
+            const mat = materialType[i];
+            const threshold =
+              (strictDisconnectedOnly || mat === MAT_IRON || mat === MAT_METAL_SHEET) ? 0 : 1;
             if (solidNeighbors <= threshold) {
               toRemove.push([x, z, i]);
             }
@@ -291,75 +309,83 @@ export function generateCave(seedString) {
     }
   }
 
-  // --- INTERESTING MULTI-TIER CAVE LAYOUT (2x area, 2x LoD) ---
+  // =========================================================================
+  // 1. MASSIVE CAVERNS (up to 3x larger) + SMALL COZY CAVES
+  // =========================================================================
   const centerX = Math.floor(SIZE_X / 2);
   const centerZ = Math.floor(SIZE_Z / 2);
-  const spawnFloorY = 11.0;
+  const spawnFloorY = 16.0;
 
-  // 1. Grand Central Cavern (vaulted ceiling + overlooking rock balcony + natural stone arch/pillar)
-  carveEllipsoid(centerX, spawnFloorY + 5.2, centerZ, 9.2, 7.6, 9.2, spawnFloorY);
-  // Subtle terraced rock overlook along one side of the central cavern
-  const terraceAngle = rng() * Math.PI * 2;
-  addEllipsoid(
-    centerX + Math.cos(terraceAngle) * 6.8,
-    spawnFloorY + 1.4,
-    centerZ + Math.sin(terraceAngle) * 6.8,
-    3.6,
-    2.2,
-    4.6
-  );
+  // Grand Central Spawn Cavern (~20m wide, vaulted 11m ceiling)
+  carveEllipsoid(centerX, spawnFloorY + 7.2, centerZ, 13.5, 10.5, 13.5, spawnFloorY);
 
-  // 2. Carve 10 diverse chambers across 3 vertical strata:
-  //    - Deep Abyssal Grottos (y = 4..7)
-  //    - Mid Winding Halls (y = 10..13)
-  //    - Upper Overlook Galleries (y = 16..19)
-  const rooms = [{ x: centerX, z: centerZ, floorY: spawnFloorY, tier: 'mid' }];
-  const tierSpec = [
-    { tier: 'high', minY: 16.5, maxY: 19.0 },
-    { tier: 'low',  minY: 4.5,  maxY: 6.8  },
-    { tier: 'high', minY: 16.0, maxY: 18.5 },
-    { tier: 'low',  minY: 4.5,  maxY: 7.2  },
-    { tier: 'mid',  minY: 10.0, maxY: 13.5 },
-    { tier: 'mid',  minY: 9.5,  maxY: 13.0 },
-    { tier: 'low',  minY: 5.0,  maxY: 7.5  },
-    { tier: 'high', minY: 15.5, maxY: 18.0 },
-    { tier: 'mid',  minY: 10.5, maxY: 14.0 },
-    { tier: 'low',  minY: 4.8,  maxY: 7.0  },
+  const rooms = [
+    { x: centerX, z: centerZ, floorY: spawnFloorY, rx: 13.5, ry: 10.5, rz: 13.5, kind: 'hub' },
   ];
 
-  for (let tIdx = 0; tIdx < tierSpec.length; tIdx++) {
-    const spec = tierSpec[tIdx];
-    for (let attempt = 0; attempt < 40; attempt++) {
-      const rx = 5.2 + rng() * 3.8;
-      const rz = 5.2 + rng() * 3.8;
-      const x = 10 + rng() * (SIZE_X - 20);
-      const z = 10 + rng() * (SIZE_Z - 20);
+  // Mix of 4 Colossal Mega-Caverns (3x bigger!), 5 Medium Halls, and 6 Small Cozy Caves
+  const roomSpecs = [
+    // 4 Colossal Caverns (huge vaulted POIs!)
+    { kind: 'colossal', rx: [16, 21], rz: [16, 21], ry: [12, 16], minY: 6.5,  maxY: 13.0, spacing: 32 },
+    { kind: 'colossal', rx: [15, 20], rz: [15, 20], ry: [12, 15], minY: 16.0, maxY: 22.0, spacing: 32 },
+    { kind: 'colossal', rx: [16, 21], rz: [15, 20], ry: [12, 16], minY: 9.0,  maxY: 17.0, spacing: 32 },
+    { kind: 'colossal', rx: [14, 19], rz: [14, 19], ry: [11, 15], minY: 20.0, maxY: 25.0, spacing: 30 },
+    // 5 Medium Chambers
+    { kind: 'medium',   rx: [8, 12],  rz: [8, 12],  ry: [7, 10],  minY: 6.0,  maxY: 12.0, spacing: 22 },
+    { kind: 'medium',   rx: [8, 12],  rz: [8, 12],  ry: [7, 10],  minY: 15.0, maxY: 21.0, spacing: 22 },
+    { kind: 'medium',   rx: [8, 11],  rz: [8, 11],  ry: [7, 9],   minY: 22.0, maxY: 28.0, spacing: 22 },
+    { kind: 'medium',   rx: [9, 12],  rz: [8, 11],  ry: [7, 10],  minY: 11.0, maxY: 18.0, spacing: 22 },
+    { kind: 'medium',   rx: [8, 11],  rz: [8, 11],  ry: [7, 9],   minY: 7.0,  maxY: 14.0, spacing: 22 },
+    // 6 Small Cozy Caves (intimate contrast!)
+    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 8.0,  maxY: 26.0, spacing: 15 },
+    { kind: 'small',    rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 6.0, maxY: 24.0, spacing: 15 },
+    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 12.0, maxY: 28.0, spacing: 15 },
+    { kind: 'small',    rx: [4.0, 5.5], rz: [4.0, 5.5], ry: [4.2, 5.5], minY: 7.0, maxY: 20.0, spacing: 15 },
+    { kind: 'small',    rx: [4.2, 6], rz: [4.2, 6], ry: [4.5, 6], minY: 14.0, maxY: 28.0, spacing: 15 },
+    { kind: 'small',    rx: [4.0, 5.8], rz: [4.0, 5.8], ry: [4.5, 6], minY: 8.0, maxY: 24.0, spacing: 15 },
+  ];
 
-      if (rooms.some((r) => Math.hypot(r.x - x, r.z - z) < 16.5)) continue;
+  for (const spec of roomSpecs) {
+    for (let attempt = 0; attempt < 55; attempt++) {
+      const rx = spec.rx[0] + rng() * (spec.rx[1] - spec.rx[0]);
+      const rz = spec.rz[0] + rng() * (spec.rz[1] - spec.rz[0]);
+      const ry = spec.ry[0] + rng() * (spec.ry[1] - spec.ry[0]);
+      const margin = Math.ceil(Math.max(rx, rz)) + 5;
+      if (margin * 2 >= SIZE_X - 4) continue;
 
-      const floorY = spec.minY + rng() * (spec.maxY - spec.minY);
-      const ry = 5.2 + rng() * 2.8;
+      const x = margin + rng() * (SIZE_X - margin * 2);
+      const z = margin + rng() * (SIZE_Z - margin * 2);
+      if (rooms.some((r) => Math.hypot(r.x - x, r.z - z) < spec.spacing)) continue;
+
+      const floorY = Math.min(SIZE_Y - ry - 6, spec.minY + rng() * (spec.maxY - spec.minY));
       carveEllipsoid(x, floorY + ry * 0.72, z, rx, ry, rz, floorY);
 
-      // Interesting chamber features: twin pillars, central rock island, or hanging stalactite boss
-      const featureRoll = rng();
-      if (featureRoll < 0.38) {
-        // Dramatic stone column(s)
-        addEllipsoid(x + (rng() - 0.5) * 2.5, floorY + ry * 0.65, z + (rng() - 0.5) * 2.5, 2.0, ry * 0.95, 2.0);
-      } else if (featureRoll < 0.70) {
-        // Stepped central mound/island to jump onto
-        addEllipsoid(x, floorY + 0.9, z, 3.2, 1.8, 3.2);
-      } else {
-        // Hanging ceiling stalactite outcrop
-        addEllipsoid(x + (rng() - 0.5) * 2.0, floorY + ry * 1.25, z + (rng() - 0.5) * 2.0, 2.4, 2.8, 2.4);
+      // Organic cave formations inside colossal & medium chambers
+      if (spec.kind === 'colossal') {
+        // Massive cave columns & terraced rock formations
+        const colCount = 2 + Math.floor(rng() * 2);
+        for (let c = 0; c < colCount; c++) {
+          const ang = (c / colCount) * Math.PI * 2 + rng() * 0.9;
+          const dist = rx * (0.42 + rng() * 0.22);
+          addEllipsoid(
+            x + Math.cos(ang) * dist,
+            floorY + ry * 0.65,
+            z + Math.sin(ang) * dist,
+            2.3 + rng() * 1.1,
+            ry * 0.95,
+            2.3 + rng() * 1.1
+          );
+        }
+      } else if (spec.kind === 'medium' && rng() < 0.6) {
+        addEllipsoid(x + (rng() - 0.5) * 3, floorY + ry * 0.6, z + (rng() - 0.5) * 3, 2.0, ry * 0.9, 2.0);
       }
 
-      rooms.push({ x, z, floorY, tier: spec.tier });
+      rooms.push({ x, z, floorY, rx, ry, rz, kind: spec.kind });
       break;
     }
   }
 
-  // 3. Connect all chambers via nearest-neighbor spanning tree + 4 vertical/loop tunnels
+  // Connect all chambers via spanning tree + 6 exploration loops (varied wide & tight tunnels)
   for (let i = 1; i < rooms.length; i++) {
     let best = rooms[0];
     let bestDist = Infinity;
@@ -370,36 +396,22 @@ export function generateCave(seedString) {
         best = rooms[j];
       }
     }
-    carveWindingTunnel(best, rooms[i], 3.1, 3.6);
+    const isSmall = rooms[i].kind === 'small';
+    carveWindingTunnel(best, rooms[i], isSmall ? 2.4 : 3.4, isSmall ? 3.0 : 4.0);
   }
-  for (let i = 0; i < 4 && rooms.length >= 4; i++) {
+  for (let i = 0; i < 6 && rooms.length >= 4; i++) {
     const a = rooms[Math.floor(rng() * rooms.length)];
     const b = rooms[Math.floor(rng() * rooms.length)];
-    if (a !== b) carveWindingTunnel(a, b, 2.7, 3.2);
+    if (a !== b) carveWindingTunnel(a, b, 2.8, 3.4);
   }
 
-  // 4. Add 1 dramatic vertical sinkhole/chimney connecting an upper gallery to a lower grotto
-  const highRoom = rooms.find((r) => r.tier === 'high');
-  if (highRoom) {
-    // Carve an overlook chamber beneath/beside the high gallery so you can peer or drop down!
-    const pitX = highRoom.x + (highRoom.x > centerX ? -5.0 : 5.0);
-    const pitZ = highRoom.z + (highRoom.z > centerZ ? -5.0 : 5.0);
-    carveEllipsoid(pitX, 8.5, pitZ, 5.5, 4.8, 5.5, 5.0);
-    // Vertical shaft connecting upper edge into the lower pit
-    for (let y = 6; y <= highRoom.floorY + 2; y += 1.6) {
-      carveEllipsoid(pitX, y, pitZ, 2.8, 2.4, 2.8);
-    }
-    // Sloped escape tunnel back to the central cavern
-    carveWindingTunnel({ x: pitX, z: pitZ, floorY: 5.0 }, rooms[0], 2.9, 3.4);
-  }
-
-  // 5. Carve 4 natural meandering worm branches off random rooms for extra nooks & exploration
-  for (let b = 0; b < 4 && rooms.length > 2; b++) {
+  // Natural meandering worm tunnels off random chambers
+  for (let b = 0; b < 6 && rooms.length > 2; b++) {
     const src = rooms[1 + Math.floor(rng() * (rooms.length - 1))];
-    carveWormBranch(src.x, src.floorY, src.z, rng() * Math.PI * 2, 7 + Math.floor(rng() * 5));
+    carveWormBranch(src.x, src.floorY, src.z, rng() * Math.PI * 2, 8 + Math.floor(rng() * 6));
   }
 
-  // 6. Two gentle 3D smoothing passes on the interior density field so 2x-LoD edges stay smooth & non-jagged
+  // 2. Smooth the natural organic cave rock BEFORE stamping architectural structures & platforms!
   const smoothed = new Float32Array(density);
   for (let pass = 0; pass < 2; pass++) {
     for (let y = 3; y <= SIZE_Y - 4; y++) {
@@ -425,10 +437,9 @@ export function generateCave(seedString) {
     density.set(smoothed);
   }
 
-  // 7. Assign Materials:
-  //    - Stone = ~75% (default base, 3x more common than Dirt)
-  //    - Dirt  = ~25% in LARGE sweeping organic patches/banks
-  //    - Iron  = MUCH less common, SMALL tight veins (~half as small as before)
+  // =========================================================================
+  // 3. NATURAL MATERIAL DISTRIBUTION (75% Stone, 25% Large Dirt, Rare Small Iron)
+  // =========================================================================
   function paintMaterialEllipsoid(cx, cy, cz, rx, ry, rz, mat, warpAmp = 0.20) {
     const x0 = Math.max(2, Math.floor(cx - rx * 1.25));
     const x1 = Math.min(SIZE_X - 3, Math.ceil(cx + rx * 1.25));
@@ -449,8 +460,7 @@ export function generateCave(seedString) {
         const dyz2 = dy2 + dz * dz;
         for (let x = x0; x <= x1; x++) {
           const dx = (x - cx) * invRx;
-          const nd = Math.sqrt(dx * dx + dyz2);
-          if (nd <= 1.0 + cellNoise(x, y, z, seed + 211 + mat * 31) * warpAmp) {
+          if (Math.sqrt(dx * dx + dyz2) <= 1.0 + cellNoise(x, y, z, seed + 211 + mat * 31) * warpAmp) {
             setMaterial(x, y, z, mat);
           }
         }
@@ -458,45 +468,43 @@ export function generateCave(seedString) {
     }
   }
 
-  // Paint ~7-8 LARGE Dirt pockets (~25% of the cave volume, big sweeping earthy banks!)
-  // Guarantee 1 large Dirt bank touching one edge of the central cavern so players see Stone & Dirt early
-  const dirtAng = terraceAngle + Math.PI * 0.85;
+  // ~16 LARGE sweeping Dirt banks (~25% of world volume, 1 bordering the central cavern)
+  const dirtAng = rng() * Math.PI * 2;
   paintMaterialEllipsoid(
-    centerX + Math.cos(dirtAng) * 11.5,
-    spawnFloorY + 2.0,
-    centerZ + Math.sin(dirtAng) * 11.5,
-    11.5, 9.0, 11.5,
+    centerX + Math.cos(dirtAng) * 16,
+    spawnFloorY + 3,
+    centerZ + Math.sin(dirtAng) * 16,
+    15, 11, 15,
     MAT_DIRT,
     0.22
   );
-
-  const dirtCenters = [[centerX + Math.cos(dirtAng) * 11.5, centerZ + Math.sin(dirtAng) * 11.5]];
-  for (let attempt = 0; attempt < 60 && dirtCenters.length < 7; attempt++) {
+  const dirtCenters = [[centerX + Math.cos(dirtAng) * 16, centerZ + Math.sin(dirtAng) * 16]];
+  for (let attempt = 0; attempt < 90 && dirtCenters.length < 16; attempt++) {
     const rPick = rooms[1 + Math.floor(rng() * (rooms.length - 1))];
-    const dx = rPick.x + (rng() - 0.5) * 10;
-    const dz = rPick.z + (rng() - 0.5) * 10;
-    if (dirtCenters.some((p) => Math.hypot(p[0] - dx, p[1] - dz) < 20)) continue;
+    const dx = rPick.x + (rng() - 0.5) * 16;
+    const dz = rPick.z + (rng() - 0.5) * 16;
+    if (dirtCenters.some((p) => Math.hypot(p[0] - dx, p[1] - dz) < 22)) continue;
     dirtCenters.push([dx, dz]);
     paintMaterialEllipsoid(
       dx,
-      rPick.floorY + 2.5,
+      rPick.floorY + 3,
       dz,
-      10.5 + rng() * 4.5,
-      8.0 + rng() * 3.5,
-      10.5 + rng() * 4.5,
+      12 + rng() * 6,
+      9 + rng() * 4,
+      12 + rng() * 6,
       MAT_DIRT,
       0.22
     );
   }
 
-  // Collect surface solid spots for rare, small Iron veins
+  // Collect surface spots for rare, small Iron ore veins
   const surfaceSpots = [];
   const nearSpawnSpots = [];
-  for (let y = 4; y <= SIZE_Y - 5; y += 2) {
+  for (let y = 5; y <= SIZE_Y - 6; y += 3) {
     const yOff = y * SY_STRIDE;
-    for (let z = 6; z <= SIZE_Z - 7; z += 2) {
+    for (let z = 8; z <= SIZE_Z - 9; z += 3) {
       const yzOff = yOff + z * SIZE_X;
-      for (let x = 6; x <= SIZE_X - 7; x += 2) {
+      for (let x = 8; x <= SIZE_X - 9; x += 3) {
         const i = yzOff + x;
         if (density[i] <= 0) continue;
         if (
@@ -505,33 +513,226 @@ export function generateCave(seedString) {
           density[i + SY_STRIDE] <= 0 || density[i - SY_STRIDE] <= 0
         ) {
           const dSpawn = Math.hypot(x - centerX, z - centerZ);
-          if (dSpawn >= 7 && dSpawn <= 14) nearSpawnSpots.push([x, y, z]);
-          else if (dSpawn > 14) surfaceSpots.push([x, y, z]);
+          if (dSpawn >= 9 && dSpawn <= 18) nearSpawnSpots.push([x, y, z]);
+          else if (dSpawn > 18) surfaceSpots.push([x, y, z]);
         }
       }
     }
   }
 
-  // Rare & half-as-small Iron veins (~1.4-2.0 fine voxels ≈ ~1.0m tight shiny deposits!)
-  // 1 small vein near the starting area + only 6 rare veins scattered across the rest of the giant cave
   const ironCenters = [];
   if (nearSpawnSpots.length > 0) {
     const pick = nearSpawnSpots[Math.floor(rng() * nearSpawnSpots.length)];
     ironCenters.push(pick);
-    paintMaterialEllipsoid(pick[0], pick[1], pick[2], 1.7, 1.5, 1.7, MAT_IRON, 0.16);
+    paintMaterialEllipsoid(pick[0], pick[1], pick[2], 1.65, 1.5, 1.65, MAT_IRON, 0.16);
   }
-
-  for (let attempt = 0; attempt < 100 && ironCenters.length < 7 && surfaceSpots.length > 0; attempt++) {
+  for (let attempt = 0; attempt < 120 && ironCenters.length < 13 && surfaceSpots.length > 0; attempt++) {
     const pick = surfaceSpots[Math.floor(rng() * surfaceSpots.length)];
-    if (ironCenters.some((p) => Math.hypot(p[0] - pick[0], p[1] - pick[1], p[2] - pick[2]) < 16)) {
-      continue;
-    }
+    if (ironCenters.some((p) => Math.hypot(p[0] - pick[0], p[1] - pick[1], p[2] - pick[2]) < 19)) continue;
     ironCenters.push(pick);
-    const r = 1.45 + rng() * 0.55;
+    const r = 1.4 + rng() * 0.55;
     paintMaterialEllipsoid(pick[0], pick[1], pick[2], r, r * 0.9, r, MAT_IRON, 0.16);
   }
 
-  // 8. Indestructible outer bedrock shell & floater cleanup
+  // =========================================================================
+  // 4. AREAS OF INTEREST: METAL PLATFORMS (~10x PLAYER SIZE) + NATURAL TORCHES
+  // =========================================================================
+  // Player diameter ≈ 0.76m -> 10x player size ≈ 7.6m (11x11 voxels at 0.72m = 7.9m x 7.9m!)
+  const naturalTorches = [];
+  const platformRooms = rooms.filter((r) => r.kind === 'colossal' || r.kind === 'hub');
+
+  function buildMetalPlatform(cx, floorY, cz, deckHeightOffset, halfSpan = 5) {
+    const py = Math.round(floorY + deckHeightOffset);
+    const px = Math.round(cx);
+    const pz = Math.round(cz);
+    const yBase = Math.max(3, Math.round(floorY) - 2);
+
+    // Clear generous headroom directly above the metal platform deck
+    fillBox(px - halfSpan, py + 1, pz - halfSpan, px + halfSpan, py + 6, pz + halfSpan, -0.85);
+
+    // Stamp 2-voxel-thick riveted Metal Sheet platform deck (~7.9m x 7.9m)
+    fillBox(px - halfSpan, py - 1, pz - halfSpan, px + halfSpan, py, pz + halfSpan, 0.95, MAT_METAL_SHEET);
+
+    // 4 sturdy Metal Sheet corner support legs reaching down into the cavern floor
+    const corners = [
+      [px - halfSpan + 1, pz - halfSpan + 1],
+      [px + halfSpan - 1, pz - halfSpan + 1],
+      [px - halfSpan + 1, pz + halfSpan - 1],
+      [px + halfSpan - 1, pz + halfSpan - 1],
+    ];
+    for (const [lx, lz] of corners) {
+      fillBox(lx, yBase, lz, lx + 1, py - 1, lz + 1, 0.95, MAT_METAL_SHEET);
+    }
+
+    // Add a stepped stone ramp/stairs up onto one edge if the platform is elevated above floorY
+    if (deckHeightOffset >= 2) {
+      const rampDir = rng() < 0.5 ? 1 : -1;
+      for (let step = 0; step <= deckHeightOffset; step++) {
+        const sy = Math.round(floorY) + step;
+        const sx = px + rampDir * (halfSpan + 1 + (deckHeightOffset - step) * 2);
+        fillBox(sx - 1, yBase, pz - 2, sx + 1, sy, pz + 2, 0.92, MAT_STONE);
+        fillBox(sx - 1, sy + 1, pz - 2, sx + 1, sy + 5, pz + 2, -0.85);
+      }
+    }
+
+    // Place a naturally spawned pick-upable torch seated flush on the metal deck surface!
+    const tx = gridToWorldX(px + (rng() - 0.5) * 2.5);
+    const tz = gridToWorldZ(pz + (rng() - 0.5) * 2.5);
+    const ty = gridToWorldY(py + 0.53) + 0.22;
+    naturalTorches.push({
+      tid: `nat_torch_${naturalTorches.length}`,
+      pos: new THREE.Vector3(tx, ty, tz),
+    });
+  }
+
+  // Place 1 elevated Metal Platform inside each colossal cavern + 1 overlooking the hub cavern!
+  for (let i = 0; i < platformRooms.length && naturalTorches.length < 5; i++) {
+    const r = platformRooms[i];
+    if (r.kind === 'hub') {
+      // Cantilevered metal deck tucked on one side of the central cavern so players spot a POI early
+      const ang = dirtAng + Math.PI;
+      const mx = r.x + Math.cos(ang) * 7.5;
+      const mz = r.z + Math.sin(ang) * 7.5;
+      buildMetalPlatform(mx, r.floorY, mz, 2, 5);
+    } else {
+      const elevate = 2 + Math.floor(rng() * 4); // 2..5 voxels raised above the giant cavern floor!
+      buildMetalPlatform(r.x, r.floorY, r.z, elevate, 5);
+    }
+  }
+
+  // =========================================================================
+  // 5. MANY CUT-STONE STRUCTURES CARVED INTO THE TERRAIN (Built Ruins!)
+  // =========================================================================
+  function buildCutStoneBunker(cx, floorY, cz, facingAxis) {
+    // Rectangular stone room cutting right into a cavern wall with a crisp framed doorway
+    const x = Math.round(cx);
+    const y = Math.round(floorY);
+    const z = Math.round(cz);
+    const hw = 5, hd = 5, h = 6;
+
+    // Outer solid stone shell cutting cleanly into cave rock
+    fillBox(x - hw - 1, y - 1, z - hd - 1, x + hw + 1, y + h + 1, z + hd + 1, 0.95, MAT_STONE);
+    // Crisp flat-walled hollow interior
+    fillBox(x - hw, y + 1, z - hd, x + hw, y + h, z + hd, -0.88);
+    // Cut wide front doorway (and optional side archways) opening into the cavern
+    if (facingAxis === 'x') {
+      fillBox(x - hw - 2, y + 1, z - 2, x + hw + 2, y + 4, z + 2, -0.88);
+    } else {
+      fillBox(x - 2, y + 1, z - hd - 2, x + 2, y + 4, z + hd + 2, -0.88);
+    }
+  }
+
+  function buildStoneArchway(cx, floorY, cz, axis) {
+    const x = Math.round(cx);
+    const y = Math.round(floorY);
+    const z = Math.round(cz);
+    if (axis === 'x') {
+      // Pillars along Z, opening through X
+      fillBox(x - 1, y - 2, z - 5, x + 1, y + 7, z - 3, 0.95, MAT_STONE);
+      fillBox(x - 1, y - 2, z + 3, x + 1, y + 7, z + 5, 0.95, MAT_STONE);
+      fillBox(x - 1, y + 6, z - 5, x + 1, y + 8, z + 5, 0.95, MAT_STONE); // Heavy stone lintel
+      fillBox(x - 2, y + 1, z - 2, x + 2, y + 5, z + 2, -0.88);          // Crisp walkway opening
+      fillBox(x - 2, y - 1, z - 4, x + 2, y, z + 4, 0.95, MAT_STONE);    // Flagstone threshold
+    } else {
+      fillBox(x - 5, y - 2, z - 1, x - 3, y + 7, z + 1, 0.95, MAT_STONE);
+      fillBox(x + 3, y - 2, z - 1, x + 5, y + 7, z + 1, 0.95, MAT_STONE);
+      fillBox(x - 5, y + 6, z - 1, x + 5, y + 8, z + 1, 0.95, MAT_STONE);
+      fillBox(x - 2, y + 1, z - 2, x + 2, y + 5, z + 2, -0.88);
+      fillBox(x - 4, y - 1, z - 2, x + 4, y, z + 2, 0.95, MAT_STONE);
+    }
+  }
+
+  function buildStoneColonnade(cx, floorY, cz, axis) {
+    // Cut-stone raised walkway flanked by squared architectural pillars
+    const x = Math.round(cx);
+    const y = Math.round(floorY);
+    const z = Math.round(cz);
+    for (let s = -8; s <= 8; s += 4) {
+      if (axis === 'x') {
+        fillBox(x + s - 1, y - 2, z - 4, x + s, y + 7, z - 3, 0.95, MAT_STONE);
+        fillBox(x + s - 1, y - 2, z + 3, x + s, y + 7, z + 4, 0.95, MAT_STONE);
+      } else {
+        fillBox(x - 4, y - 2, z + s - 1, x - 3, y + 7, z + s, 0.95, MAT_STONE);
+        fillBox(x + 3, y - 2, z + s - 1, x + 4, y + 7, z + s, 0.95, MAT_STONE);
+      }
+    }
+    if (axis === 'x') {
+      fillBox(x - 9, y - 1, z - 3, x + 9, y, z + 3, 0.95, MAT_STONE);
+      fillBox(x - 9, y + 1, z - 2, x + 9, y + 5, z + 2, -0.88);
+    } else {
+      fillBox(x - 3, y - 1, z - 9, x + 3, y, z + 9, 0.95, MAT_STONE);
+      fillBox(x - 2, y + 1, z - 9, x + 2, y + 5, z + 9, -0.88);
+    }
+  }
+
+  function buildStoneBridge(cx, floorY, cz, axis) {
+    // Elevated cut-stone bridge spanning across a large chamber with parapet curbs & piers
+    const x = Math.round(cx);
+    const y = Math.round(floorY) + 4;
+    const z = Math.round(cz);
+    const yBase = Math.max(3, Math.round(floorY) - 2);
+
+    if (axis === 'x') {
+      fillBox(x - 11, y - 1, z - 2, x + 11, y, z + 2, 0.95, MAT_STONE);
+      fillBox(x - 11, y + 1, z - 2, x + 11, y + 5, z + 2, -0.88);
+      // Support piers
+      fillBox(x - 6, yBase, z - 2, x - 5, y - 1, z + 2, 0.95, MAT_STONE);
+      fillBox(x + 5, yBase, z - 2, x + 6, y - 1, z + 2, 0.95, MAT_STONE);
+    } else {
+      fillBox(x - 2, y - 1, z - 11, x + 2, y, z + 11, 0.95, MAT_STONE);
+      fillBox(x - 2, y + 1, z - 11, x + 2, y + 5, z + 11, -0.88);
+      fillBox(x - 2, yBase, z - 6, x + 2, y - 1, z - 5, 0.95, MAT_STONE);
+      fillBox(x - 2, yBase, z + 5, x + 2, y - 1, z + 6, 0.95, MAT_STONE);
+    }
+  }
+
+  // Stamp many built stone structures across the hub, colossal caverns, and medium chambers!
+  // 1) Framed archway right at one side of the starting cavern
+  buildStoneArchway(centerX + 8, spawnFloorY, centerZ, 'x');
+  buildStoneArchway(centerX, spawnFloorY, centerZ - 8, 'z');
+
+  // 2) Cut-stone bunkers, colonnades, bridges, and arches across the rest of the chambers
+  for (let i = 1; i < rooms.length; i++) {
+    const r = rooms[i];
+    const axis = rng() < 0.5 ? 'x' : 'z';
+
+    if (r.kind === 'colossal') {
+      // Every colossal cavern gets an embedded stone bunker on its perimeter + an archway or bridge
+      const ang = rng() * Math.PI * 2;
+      const bx = r.x + Math.cos(ang) * (r.rx * 0.82);
+      const bz = r.z + Math.sin(ang) * (r.rz * 0.82);
+      buildCutStoneBunker(bx, r.floorY, bz, Math.abs(Math.cos(ang)) > Math.abs(Math.sin(ang)) ? 'x' : 'z');
+
+      if (rng() < 0.55) {
+        buildStoneBridge(r.x + (rng() - 0.5) * 6, r.floorY, r.z + (rng() - 0.5) * 6, axis);
+      } else {
+        buildStoneColonnade(r.x + (rng() - 0.5) * 6, r.floorY, r.z + (rng() - 0.5) * 6, axis);
+      }
+    } else if (r.kind === 'medium') {
+      const roll = rng();
+      if (roll < 0.45) {
+        // Cut a ruined stone bunker directly into the chamber wall
+        const ang = rng() * Math.PI * 2;
+        buildCutStoneBunker(
+          r.x + Math.cos(ang) * (r.rx * 0.78),
+          r.floorY,
+          r.z + Math.sin(ang) * (r.rz * 0.78),
+          axis
+        );
+      } else if (roll < 0.75) {
+        buildStoneColonnade(r.x, r.floorY, r.z, axis);
+      } else {
+        buildStoneArchway(r.x, r.floorY, r.z, axis);
+      }
+    } else if (r.kind === 'small' && rng() < 0.5) {
+      buildStoneArchway(r.x, r.floorY, r.z, axis);
+    }
+  }
+
+  // Keep central spawn circle clear & open for all 4 players
+  carveEllipsoid(centerX, spawnFloorY + 3.5, centerZ, 5.2, 4.5, 5.2, spawnFloorY);
+
+  // 6. Indestructible outer bedrock shell & initial floater cleanup
   for (let y = 0; y < SIZE_Y; y++) {
     const yOff = y * SY_STRIDE;
     const yEdge = y <= 1 || y >= SIZE_Y - 2;
@@ -584,7 +785,7 @@ export function generateCave(seedString) {
   }
 
   function sampleAirNormal(wx, wy, wz, out = new THREE.Vector3()) {
-    const eps = 0.16;
+    const eps = 0.18;
     const nx = sampleDensity(wx - eps, wy, wz) - sampleDensity(wx + eps, wy, wz);
     const ny = sampleDensity(wx, wy - eps, wz) - sampleDensity(wx, wy + eps, wz);
     const nz = sampleDensity(wx, wy, wz - eps) - sampleDensity(wx, wy, wz + eps);
@@ -595,7 +796,7 @@ export function generateCave(seedString) {
     return out;
   }
 
-  // --- Chunked Per-Material Surface Nets Mesher ---
+  // --- Chunked Per-Material Surface Nets Mesher (Progressive Background Build!) ---
   const group = new THREE.Group();
   group.name = 'CaveSurfaceNetsGroup';
 
@@ -603,8 +804,7 @@ export function generateCave(seedString) {
   const chunksX = Math.ceil((SIZE_X - 1) / CHUNK_SIZE);
   const chunksZ = Math.ceil((SIZE_Z - 1) / CHUNK_SIZE);
   const chunkGroups = new Array(chunksX * chunksZ).fill(null);
-
-  // Reusable temporary 8-corner buffer to avoid GC allocations during chunk builds
+  const chunkBuilt = new Uint8Array(chunksX * chunksZ);
   const _vals = new Float32Array(8);
 
   function computeCellVertex(cx, cy, cz) {
@@ -660,10 +860,15 @@ export function generateCave(seedString) {
     let ly = sy * inv; if (ly < 0.20) ly = 0.20; else if (ly > 0.80) ly = 0.80;
     let lz = sz * inv; if (lz < 0.20) lz = 0.20; else if (lz > 0.80) lz = 0.80;
 
-    // Very slight facet variation proportional to 2x finer grid so visual & collision align tightly
-    const nx = cellNoise(cx, cy, cz, seed + 41) * 0.018;
-    const ny = cellNoise(cx, cy, cz, seed + 53) * 0.014;
-    const nz = cellNoise(cx, cy, cz, seed + 67) * 0.018;
+    // Keep Metal Sheet surfaces dead-flat architectural; slight facet variation on organic rock
+    const hasMetal =
+      materialType[i0] === MAT_METAL_SHEET || materialType[i1] === MAT_METAL_SHEET ||
+      materialType[i2] === MAT_METAL_SHEET || materialType[i3] === MAT_METAL_SHEET;
+    const amp = hasMetal ? 0.0 : 0.016;
+
+    const nx = amp ? cellNoise(cx, cy, cz, seed + 41) * amp : 0;
+    const ny = amp ? cellNoise(cx, cy, cz, seed + 53) * (amp * 0.8) : 0;
+    const nz = amp ? cellNoise(cx, cy, cz, seed + 67) * amp : 0;
 
     return [
       gridToWorldX(cx + lx) + nx,
@@ -686,7 +891,7 @@ export function generateCave(seedString) {
     const any = Math.abs(uz * vx - ux * vz);
     const anz = Math.abs(ux * vy - uy * vx);
 
-    const uvScale = 0.42;
+    const uvScale = 0.40;
     let au, av, bu, bv, cu, cv;
     if (any >= anx && any >= anz) {
       au = a[0] * uvScale; av = a[2] * uvScale;
@@ -717,6 +922,7 @@ export function generateCave(seedString) {
 
   function buildChunk(chunkX, chunkZ) {
     const chunkIdx = chunkZ * chunksX + chunkX;
+    chunkBuilt[chunkIdx] = 1;
     if (chunkGroups[chunkIdx]) {
       disposeChunkGroup(chunkGroups[chunkIdx]);
       chunkGroups[chunkIdx] = null;
@@ -743,7 +949,9 @@ export function generateCave(seedString) {
       return v;
     }
 
+    // 5 material buckets (Bedrock, Dirt, Stone, Iron, Metal Sheet)
     const buckets = [
+      { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
@@ -773,7 +981,7 @@ export function generateCave(seedString) {
         const micro = cellNoise(gx, gy, gz, seed + 89) * 0.015;
         s1 = Math.max(0.10, Math.min(1, (0.98 + micro) * damageMult * charMult));
         s2 = Math.max(0.10, Math.min(1, (0.97 + micro) * damageMult * charMult));
-      } else if (mat === MAT_IRON) {
+      } else if (mat === MAT_IRON || mat === MAT_METAL_SHEET) {
         s1 = Math.max(0.12, Math.min(1, 1.0 * damageMult));
         s2 = Math.max(0.12, Math.min(1, 0.98 * damageMult));
       } else {
@@ -848,6 +1056,7 @@ export function generateCave(seedString) {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(b.col, 3));
       geo.computeVertexNormals();
+      geo.computeBoundingSphere();
 
       const mesh = new THREE.Mesh(geo, terrainMaterials.byId[m]);
       mesh.userData.matId = m;
@@ -860,6 +1069,13 @@ export function generateCave(seedString) {
     }
   }
 
+  function ensureChunkBuilt(cx, cz) {
+    if (cx < 0 || cx >= chunksX || cz < 0 || cz >= chunksZ) return;
+    if (!chunkBuilt[cz * chunksX + cx]) {
+      buildChunk(cx, cz);
+    }
+  }
+
   function rebuildDirtyChunks(dirtySet) {
     for (const cIdx of dirtySet) {
       const cz = Math.floor(cIdx / chunksX);
@@ -868,7 +1084,6 @@ export function generateCave(seedString) {
     }
   }
 
-  // Only dirty adjacent chunks when a modified voxel actually touches a chunk boundary
   function markChunksAround(dirtySet, gx, gz) {
     const cx = Math.floor(gx / CHUNK_SIZE);
     const cz = Math.floor(gz / CHUNK_SIZE);
@@ -891,55 +1106,37 @@ export function generateCave(seedString) {
     }
   }
 
-  /**
-   * Local smoothing pass around mined/blasted regions to eliminate jagged 1-voxel lips
-   * that could snag the player while walking.
-   */
-  function smoothLocalRegion(x0, x1, y0, y1, z0, z1, dirtySet) {
-    const minX = Math.max(3, x0);
-    const maxX = Math.min(SIZE_X - 4, x1);
-    const minY = Math.max(3, y0);
-    const maxY = Math.min(SIZE_Y - 4, y1);
-    const minZ = Math.max(3, z0);
-    const maxZ = Math.min(SIZE_Z - 4, z1);
-
-    const updates = [];
-    for (let y = minY; y <= maxY; y++) {
-      const yOff = y * SY_STRIDE;
-      for (let z = minZ; z <= maxZ; z++) {
-        const yzOff = yOff + z * SIZE_X;
-        for (let x = minX; x <= maxX; x++) {
-          const i = yzOff + x;
-          // Preserve intact Iron veins cleanly
-          if (materialType[i] === MAT_IRON && density[i] > 0) continue;
-          const c = density[i];
-          if (c > 0.92 || c < -0.92) continue;
-          const avg = (
-            c * 4.0 +
-            density[i + 1] + density[i - 1] +
-            density[i + SIZE_X] + density[i - SIZE_X] +
-            density[i + SY_STRIDE] + density[i - SY_STRIDE]
-          ) * 0.1;
-          if (Math.abs(avg - c) > 0.02) {
-            updates.push(i, avg, x, z);
-          }
-        }
-      }
-    }
-
-    for (let k = 0; k < updates.length; k += 4) {
-      density[updates[k]] = updates[k + 1];
-      markChunksAround(dirtySet, updates[k + 2], updates[k + 3]);
-    }
-  }
+  // Sort all chunks nearest-to-spawn first: build immediate 7x7 ring synchronously for instant spawn,
+  // then progressively build distant chunks over the next ~15 frames with zero startup freeze!
+  const spawnCX = Math.floor(centerX / CHUNK_SIZE);
+  const spawnCZ = Math.floor(centerZ / CHUNK_SIZE);
+  const pendingChunks = [];
 
   for (let cz = 0; cz < chunksZ; cz++) {
     for (let cx = 0; cx < chunksX; cx++) {
-      buildChunk(cx, cz);
+      const d = Math.hypot(cx - spawnCX, cz - spawnCZ);
+      if (d <= 3.6) {
+        buildChunk(cx, cz);
+      } else {
+        pendingChunks.push({ cx, cz, d });
+      }
+    }
+  }
+  pendingChunks.sort((a, b) => a.d - b.d);
+  let pendingCursor = 0;
+
+  function buildNextChunks(budget = 16) {
+    let built = 0;
+    while (pendingCursor < pendingChunks.length && built < budget) {
+      const item = pendingChunks[pendingCursor++];
+      if (!chunkBuilt[item.cz * chunksX + item.cx]) {
+        buildChunk(item.cx, item.cz);
+        built++;
+      }
     }
   }
 
-  // --- Exact Visual-Mesh Raycaster for Pickaxe (100% aligned with visible triangles!) ---
+  // --- Exact Visual-Mesh Raycaster for Pickaxe ---
   const _raycaster = new THREE.Raycaster();
   const _nearbyMeshes = [];
 
@@ -952,6 +1149,7 @@ export function generateCave(seedString) {
     _nearbyMeshes.length = 0;
     for (let cz = minCZ; cz <= maxCZ; cz++) {
       for (let cx = minCX; cx <= maxCX; cx++) {
+        ensureChunkBuilt(cx, cz);
         const cg = chunkGroups[cz * chunksX + cx];
         if (!cg) continue;
         for (const mesh of cg.children) {
@@ -972,10 +1170,9 @@ export function generateCave(seedString) {
     const hit = hits[0];
     const p = hit.point;
     const fn = hit.face ? hit.face.normal : null;
-    // Stay very close to the struck surface so mining shaves thin surface layers instead of deep holes
-    const inX = fn ? (dir.x * 0.14 - fn.x * 0.22) : dir.x * 0.28;
-    const inY = fn ? (dir.y * 0.14 - fn.y * 0.22) : dir.y * 0.28;
-    const inZ = fn ? (dir.z * 0.14 - fn.z * 0.22) : dir.z * 0.28;
+    const inX = fn ? (dir.x * 0.14 - fn.x * 0.24) : dir.x * 0.30;
+    const inY = fn ? (dir.y * 0.14 - fn.y * 0.24) : dir.y * 0.30;
+    const inZ = fn ? (dir.z * 0.14 - fn.z * 0.24) : dir.z * 0.30;
 
     const coneCenterX = p.x + inX;
     const coneCenterY = p.y + inY;
@@ -985,8 +1182,7 @@ export function generateCave(seedString) {
     const gy0 = Math.round(worldToGridY(coneCenterY));
     const gz0 = Math.round(worldToGridZ(coneCenterZ));
 
-    // Compact surface-shaving cone (~3-4 surface voxels per swing)
-    const coneRadius = 0.72;
+    const coneRadius = 0.78;
     const candidates = [];
 
     for (let dy = -2; dy <= 2; dy++) {
@@ -999,21 +1195,21 @@ export function generateCave(seedString) {
           const ci = idx(cx, cy, cz);
           if (density[ci] <= 0 || materialType[ci] === MAT_BEDROCK) continue;
 
-          const wx = gridToWorldX(cx);
-          const wy = gridToWorldY(cy);
-          const wz = gridToWorldZ(cz);
-
-          const distToCenter = Math.hypot(wx - coneCenterX, wy - coneCenterY, wz - coneCenterZ);
+          const distToCenter = Math.hypot(
+            gridToWorldX(cx) - coneCenterX,
+            gridToWorldY(cy) - coneCenterY,
+            gridToWorldZ(cz) - coneCenterZ
+          );
           if (distToCenter > coneRadius) continue;
 
-          candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter });
+          candidates.push({ gx: cx, gy: cy, gz: cz, d: distToCenter, mat: materialType[ci] });
         }
       }
     }
 
     if (candidates.length === 0) {
       let best = null;
-      let bestD = 1.3;
+      let bestD = 1.4;
       for (let dy = -2; dy <= 2; dy++) {
         for (let dz = -2; dz <= 2; dz++) {
           for (let dx = -2; dx <= 2; dx++) {
@@ -1024,7 +1220,7 @@ export function generateCave(seedString) {
             const d = Math.hypot(gridToWorldX(cx) - p.x, gridToWorldY(cy) - p.y, gridToWorldZ(cz) - p.z);
             if (d < bestD) {
               bestD = d;
-              best = { gx: cx, gy: cy, gz: cz, d };
+              best = { gx: cx, gy: cy, gz: cz, d, mat: materialType[ci] };
             }
           }
         }
@@ -1035,9 +1231,20 @@ export function generateCave(seedString) {
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
 
-    const cells = candidates.slice(0, 4).map((c) => [c.gx, c.gy, c.gz]);
+    // Metal Sheets ONLY break 1 single voxel at a time (4 hits each, much harder to dismantle!)
+    if (hit.object.userData.matId === MAT_METAL_SHEET || candidates[0].mat === MAT_METAL_SHEET) {
+      const metalTarget = candidates.find((c) => c.mat === MAT_METAL_SHEET) || candidates[0];
+      return {
+        cells: [[metalTarget.gx, metalTarget.gy, metalTarget.gz]],
+        hitPos: p.clone(),
+      };
+    }
+
+    // For normal Dirt/Stone/Iron cone swings, exclude Metal Sheets so they only ever break 1-at-a-time
+    const nonMetal = candidates.filter((c) => c.mat !== MAT_METAL_SHEET);
+    const chosen = (nonMetal.length > 0 ? nonMetal : candidates.slice(0, 1)).slice(0, 4);
     return {
-      cells,
+      cells: chosen.map((c) => [c.gx, c.gy, c.gz]),
       hitPos: p.clone(),
     };
   }
@@ -1051,6 +1258,7 @@ export function generateCave(seedString) {
     const affected = [];
     const broken = [];
     let primaryMat = MAT_STONE;
+    let metalDamaged = false;
     let minX = SIZE_X, maxX = 0, minY = SIZE_Y, maxY = 0, minZ = SIZE_Z, maxZ = 0;
 
     for (const [gx, gy, gz] of cells) {
@@ -1060,14 +1268,18 @@ export function generateCave(seedString) {
       const mat = materialType[i];
       if (mat === MAT_BEDROCK) continue;
 
+      // Enforce strictly 1 Metal Sheet voxel damaged per pickaxe swing
+      if (mat === MAT_METAL_SHEET) {
+        if (metalDamaged) continue;
+        metalDamaged = true;
+      }
+
       if (affected.length === 0) primaryMat = mat;
 
       if (hp[i] > 1) {
         hp[i] -= 1;
       } else {
         hp[i] = 0;
-        // Gently push density just into air (-0.36) so Surface Nets shaves the face cleanly
-        // without dramatically pulling or warping untouched neighboring faces
         density[i] = -0.36;
         broken.push({
           x: gridToWorldX(gx),
@@ -1097,7 +1309,6 @@ export function generateCave(seedString) {
       return { affected, broken, primaryMat };
     }
 
-    // Only prune completely disconnected 0-neighbor specks (no dramatic local re-smoothing!)
     if (broken.length > 0) {
       pruneTinyFloaters(minX - 1, maxX + 1, minY - 1, maxY + 1, minZ - 1, maxZ + 1, dirty, true);
     }
@@ -1129,7 +1340,8 @@ export function generateCave(seedString) {
           const i = yzOff + x;
           const mat = materialType[i];
 
-          if (mat === MAT_IRON || mat === MAT_BEDROCK) continue;
+          // Iron, Metal Sheets, and Bedrock are completely immune to Fire Staff blasts
+          if (mat === MAT_IRON || mat === MAT_METAL_SHEET || mat === MAT_BEDROCK) continue;
 
           if (dist <= radius && density[i] > 0) {
             if (hp[i] > 1) {
@@ -1137,7 +1349,6 @@ export function generateCave(seedString) {
               markChunksAround(dirty, x, z);
             } else {
               hp[i] = 0;
-              // Clean simple carve strictly inside radius without mutating outer untouched walls
               const blastVal = Math.max(-0.85, Math.min(-0.30, (dist - radius) * 0.9 - 0.30));
               if (blastVal < density[i]) density[i] = blastVal;
               markChunksAround(dirty, x, z);
@@ -1190,15 +1401,14 @@ export function generateCave(seedString) {
     return gridToWorldY(spawnFloorY);
   }
 
-  // 4 distinct spawn points arranged in a circle inside the central cavern (facing inward!)
-  const spawnRadius = 1.65;
+  // 4 inward-facing spawn points inside the Grand Central Cavern
+  const spawnRadius = 1.85;
   const spawnPoints = [];
   for (let s = 0; s < 4; s++) {
     const ang = (s / 4) * Math.PI * 2 + Math.PI * 0.25;
     const wx = gridToWorldX(centerX) + Math.cos(ang) * spawnRadius;
     const wz = gridToWorldZ(centerZ) + Math.sin(ang) * spawnRadius;
     const wy = findFloorY(wx, wz, gridToWorldY(spawnFloorY + 4));
-    // Yaw facing inward toward chamber center
     const yawToCenter = Math.atan2(wx - gridToWorldX(centerX), wz - gridToWorldZ(centerZ));
     spawnPoints.push({ pos: new THREE.Vector3(wx, wy, wz), yaw: yawToCenter });
   }
@@ -1206,9 +1416,6 @@ export function generateCave(seedString) {
   // --- Tight, Zero-Head-Clipping, Jitter-Free 65-Degree Slope Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
-
-  // Slightly negative surface margin (-0.06) accounts for clamped visual vertex overhang
-  // so the camera/head can NEVER clip inside a visual voxel face!
   const VISUAL_MARGIN = -0.06;
 
   function hasWalkableSupport(pos) {
@@ -1223,19 +1430,9 @@ export function generateCave(seedString) {
     return d > VISUAL_MARGIN - 0.04;
   }
 
-  /**
-   * Jump eligibility check: returns true if ANY terrain within 0.44m beneath the player's feet
-   * has a walkable slope (<= 65 deg, i.e., normal.y >= WALKABLE_NORMAL_Y).
-   * Only disallows jumping if no terrain is close underneath OR the only terrain underneath
-   * is steeper than the slide-off angle (> 65 deg).
-   */
   const _jumpNorm = new THREE.Vector3();
   const JUMP_OFFSETS = [
-    [0, 0],
-    [0.28, 0],
-    [-0.28, 0],
-    [0, 0.28],
-    [0, -0.28],
+    [0, 0], [0.28, 0], [-0.28, 0], [0, 0.28], [0, -0.28],
   ];
   function canJumpOffTerrain(pos) {
     const maxProbeDepth = 0.44;
@@ -1249,10 +1446,7 @@ export function generateCave(seedString) {
         const py = pos.y - depth;
         if (sampleDensity(px, py, pz) > VISUAL_MARGIN - 0.02) {
           sampleAirNormal(px, py + 0.10, pz, _jumpNorm);
-          if (_jumpNorm.y >= WALKABLE_NORMAL_Y) {
-            return true;
-          }
-          // Hit a steep >65 deg surface on this column; check other columns around feet
+          if (_jumpNorm.y >= WALKABLE_NORMAL_Y) return true;
           break;
         }
       }
@@ -1264,8 +1458,6 @@ export function generateCave(seedString) {
     let grounded = false;
     let groundNormalY = 1.0;
 
-    // 1. Torso & Head spheres (centered directly on EYE_HEIGHT=1.50 with generous 0.42m clearance
-    //    against the visual margin so the camera near-plane NEVER pokes inside terrain!)
     const upperSpheres = [
       { yOff: 0.92, r: 0.40 },
       { yOff: 1.50, r: 0.42 },
@@ -1288,7 +1480,6 @@ export function generateCave(seedString) {
       }
     }
 
-    // 2. Foot sphere collision (65-degree walkable vs steep-wall separation)
     const footR = 0.38;
     for (let iter = 0; iter < 4; iter++) {
       _sc.set(pos.x, pos.y + footR, pos.z);
@@ -1321,7 +1512,6 @@ export function generateCave(seedString) {
       }
     }
 
-    // 3. Downhill ground-snap ONLY while moving horizontally
     const horizSpeed = Math.hypot(vel.x, vel.z);
     if (!grounded && wasGrounded && vel.y <= 0.15 && horizSpeed > 0.06) {
       const maxSnap = 0.22;
@@ -1431,6 +1621,8 @@ export function generateCave(seedString) {
   return {
     mesh: group,
     spawnPoints,
+    naturalTorches,
+    buildNextChunks,
     raycastMineCone,
     mineVoxels,
     carveSphere,

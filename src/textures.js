@@ -192,12 +192,72 @@ function createIronEnvMap() {
 }
 
 /**
- * Creates all 4 terrain materials (Bedrock, Dirt, Stone, Shiny Mirror Iron) + dispose helper.
+ * Metal Sheet (platforms): brushed industrial silver-grey metal plating with subtle seams & rivets.
+ */
+function createMetalSheetTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  // Brushed metallic base
+  ctx.fillStyle = '#9aa0a8';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle horizontal brushed streaks
+  for (let y = 0; y < size; y += 2) {
+    const shade = 148 + Math.round(Math.sin(y * 0.37) * 9 + Math.cos(y * 1.1) * 5);
+    ctx.fillStyle = `rgb(${shade},${shade + 2},${shade + 5})`;
+    ctx.fillRect(0, y, size, 2);
+  }
+
+  // Welded sheet panel grid (2x2 plates per tile)
+  const half = size / 2;
+  ctx.strokeStyle = '#5d626a';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, size - 4, size - 4);
+  ctx.beginPath();
+  ctx.moveTo(half, 0);
+  ctx.lineTo(half, size);
+  ctx.moveTo(0, half);
+  ctx.lineTo(size, half);
+  ctx.stroke();
+
+  // Subtle bright beveled inner highlight next to seams
+  ctx.strokeStyle = 'rgba(220, 226, 232, 0.38)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(5, 5, half - 10, half - 10);
+  ctx.strokeRect(half + 5, 5, half - 10, half - 10);
+  ctx.strokeRect(5, half + 5, half - 10, half - 10);
+  ctx.strokeRect(half + 5, half + 5, half - 10, half - 10);
+
+  // Corner rivets on each plate
+  const offsets = [14, half - 14, half + 14, size - 14];
+  for (const rx of offsets) {
+    for (const ry of offsets) {
+      ctx.fillStyle = '#595e66';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#cdd3da';
+      ctx.beginPath();
+      ctx.arc(rx - 1, ry - 1, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  return finalizeTexture(canvas);
+}
+
+/**
+ * Creates all 5 terrain materials (Bedrock, Dirt, Stone, Iron, Metal Sheet) + dispose helper.
  */
 export function createTerrainMaterials() {
   const dirtTex = createDirtTexture();
   const stoneTex = createStoneTexture();
   const ironTex = createIronTexture();
+  const metalSheetTex = createMetalSheetTexture();
   const ironEnvMap = createIronEnvMap();
 
   const bedrock = new THREE.MeshStandardMaterial({
@@ -224,7 +284,7 @@ export function createTerrainMaterials() {
     metalness: 0.03,
   });
 
-  // Dull-shiny metallic silver/grey Iron (soft satin shine without harsh chrome mirror glare)
+  // Dull-shiny metallic silver/grey Iron
   const iron = new THREE.MeshPhysicalMaterial({
     map: ironTex,
     vertexColors: true,
@@ -240,17 +300,35 @@ export function createTerrainMaterials() {
     envMapIntensity: 0.42,
   });
 
+  // Riveted industrial Metal Sheet (same Iron hardness, 1-voxel-at-a-time breaking)
+  const metalSheet = new THREE.MeshPhysicalMaterial({
+    map: metalSheetTex,
+    vertexColors: true,
+    flatShading: true,
+    metalness: 0.68,
+    roughness: 0.30,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.28,
+    reflectivity: 0.7,
+    specularIntensity: 0.8,
+    specularColor: new THREE.Color(0xdbe0e6),
+    envMap: ironEnvMap,
+    envMapIntensity: 0.46,
+  });
+
   return {
-    byId: [bedrock, dirt, stone, iron],
+    byId: [bedrock, dirt, stone, iron, metalSheet],
     dispose() {
       dirtTex.dispose();
       stoneTex.dispose();
       ironTex.dispose();
+      metalSheetTex.dispose();
       ironEnvMap.dispose();
       bedrock.dispose();
       dirt.dispose();
       stone.dispose();
       iron.dispose();
+      metalSheet.dispose();
     },
   };
 }

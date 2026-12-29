@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON } from './dungeon.js';
+import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { createTorch, createFireball, createExplosionEffect, createHitChipsEffect } from './torch.js';
@@ -52,14 +52,15 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
-scene.fog = new THREE.FogExp2(0x030305, 0.044);
+// Slightly lighter exponential fog for the 3x larger colossal caverns so distant POI torches glimmer through the dark
+scene.fog = new THREE.FogExp2(0x030305, 0.036);
 
-// Near plane = 0.05 prevents near-clipping on close cave rock
+// Near plane = 0.05 prevents near-clipping; far plane = 115 covers huge caverns
 const camera = new THREE.PerspectiveCamera(
   72,
   window.innerWidth / window.innerHeight,
   0.05,
-  75
+  115
 );
 scene.add(camera);
 
@@ -83,6 +84,7 @@ const activeEffects = [];
 
 const appliedOpIds = new Set();
 const terrainOps = []; // { op: 'b'|'m', oid, ... }
+const pickedNaturalTorches = new Set(); // Track taken natural POI torches for late-join sync
 const syncedPeers = new Set(); // Only send full world_sync ONCE per newly joined peer (prevents periodic lag!)
 let localEntitySeq = 0;
 
@@ -144,6 +146,7 @@ function clearWorldEntities() {
 
   appliedOpIds.clear();
   terrainOps.length = 0;
+  pickedNaturalTorches.clear();
   syncedPeers.clear();
 }
 
@@ -157,7 +160,7 @@ function disposeActiveCave() {
   }
 }
 
-function spawnDroppedTorch(id, pos, vel) {
+function spawnDroppedTorch(id, pos, vel, { asleep = false } = {}) {
   if (droppedTorches.has(id)) return;
   const torch = createTorch({ isLocal: false, isWorld: true });
   const worldLight = torch.light;
@@ -174,11 +177,14 @@ function spawnDroppedTorch(id, pos, vel) {
     vel: vel.clone(),
     torch,
     worldLight,
-    asleep: false,
+    asleep,
   });
 }
 
 function removeDroppedTorch(id) {
+  if (typeof id === 'string' && id.startsWith('nat_torch_')) {
+    pickedNaturalTorches.add(id);
+  }
   const item = droppedTorches.get(id);
   if (!item) return false;
   scene.remove(item.torch.group);
@@ -308,7 +314,7 @@ function triggerExplosion(blastId, x, y, z, radius, { silent = false } = {}) {
 }
 
 function chipColorForMaterial(mat) {
-  if (mat === MAT_IRON) return 0xb8bec6;
+  if (mat === MAT_IRON || mat === MAT_METAL_SHEET) return 0xb8bec6;
   if (mat === MAT_STONE) return 0x676b73;
   return 0x6b4b32;
 }
@@ -451,6 +457,13 @@ function buildCave(seedNum) {
   activeCave = generateCave(fullSeed);
   scene.add(activeCave.mesh);
 
+  // Spawn natural pick-upable POI torches planted on Metal Platforms
+  if (Array.isArray(activeCave.naturalTorches)) {
+    for (const nt of activeCave.naturalTorches) {
+      spawnDroppedTorch(nt.tid, nt.pos, new THREE.Vector3(0, 0, 0), { asleep: true });
+    }
+  }
+
   const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
   const sp = activeCave.spawnPoints[slotIndex] || activeCave.spawnPoints[0];
   originalSpawn = { pos: sp.pos.clone(), yaw: sp.yaw };
@@ -470,10 +483,12 @@ function respawnPlayer() {
 
 function sendWorldSnapshot() {
   if (!net || !inGame) return;
-  if (terrainOps.length === 0 && droppedTorches.size === 0) return;
+  if (terrainOps.length === 0 && droppedTorches.size === 0 && pickedNaturalTorches.size === 0) return;
 
   const torches = [];
   for (const t of droppedTorches.values()) {
+    // Only send player-thrown torches (natural torches already spawn deterministically)
+    if (t.id.startsWith('nat_torch_')) continue;
     torches.push({
       tid: t.id,
       x: round3(t.pos.x),
@@ -487,6 +502,7 @@ function sendWorldSnapshot() {
     seedNum: caveSeedNum,
     ops: terrainOps.slice(-180),
     torches,
+    pickedNat: Array.from(pickedNaturalTorches),
   });
 }
 
@@ -526,9 +542,14 @@ function handleGameEvent(evt, senderId) {
         }
       }
     }
+    if (Array.isArray(evt.pickedNat)) {
+      for (const tid of evt.pickedNat) {
+        removeDroppedTorch(tid);
+      }
+    }
     if (Array.isArray(evt.torches)) {
       for (const t of evt.torches) {
-        spawnDroppedTorch(t.tid, new THREE.Vector3(t.x, t.y, t.z), new THREE.Vector3(0, 0, 0));
+        spawnDroppedTorch(t.tid, new THREE.Vector3(t.x, t.y, t.z), new THREE.Vector3(0, 0, 0), { asleep: true });
       }
     }
   }
@@ -804,6 +825,9 @@ function animate() {
   const elapsed = clock.elapsedTime;
 
   if (inGame && activeCave) {
+    // Progressively mesh distant chunks of the 3x mega-cave in the background (~18 chunks/frame)
+    activeCave.buildNextChunks(18);
+
     localPlayer.update(dt, elapsed, activeCave);
     for (const rp of remotePlayers.values()) {
       rp.update(dt, elapsed);
