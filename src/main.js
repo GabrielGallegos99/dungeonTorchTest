@@ -53,15 +53,15 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
-// Slightly lighter exponential fog for the 3x larger colossal caverns so distant POI torches glimmer through the dark
-scene.fog = new THREE.FogExp2(0x030305, 0.036);
+// Lighter atmospheric dark fog for the tall 4-tier caverns and bottom Mega-Cavern Arena
+scene.fog = new THREE.FogExp2(0x030305, 0.031);
 
-// Near plane = 0.05 prevents near-clipping; far plane = 115 covers huge caverns
+// Near plane = 0.05 prevents near-clipping; far plane = 128 covers the Mega-Cavern Arena
 const camera = new THREE.PerspectiveCamera(
   72,
   window.innerWidth / window.innerHeight,
   0.05,
-  115
+  128
 );
 scene.add(camera);
 
