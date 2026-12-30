@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
-import { createLocalPlayer } from './player.js?v=4';
-import { createRemotePlayer } from './remotePlayer.js?v=4';
-import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=4';
-import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait } from './sprites.js?v=4';
-import { createEnemyManager } from './enemies.js?v=4';
-import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=4';
-import { createSoundEngine } from './audio.js?v=4';
-import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=5';
-import { INV_COLS, INV_ROWS, EQUIP_SLOT_KEYS, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=5';
+import { createLocalPlayer } from './player.js?v=6';
+import { createRemotePlayer } from './remotePlayer.js?v=6';
+import { createTorch, createFireball, createClosedChestSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=6';
+import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait, getItemIconDataUrl } from './sprites.js?v=6';
+import { createEnemyManager } from './enemies.js?v=6';
+import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=6';
+import { createSoundEngine } from './audio.js?v=6';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=6';
+import { INV_COLS, INV_ROWS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=6';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -22,6 +22,7 @@ const healthWrap = document.getElementById('health-wrap');
 const healthFill = document.getElementById('health-fill');
 const healthValue = document.getElementById('health-value');
 const hotbar = document.getElementById('hotbar');
+const pickupToastStack = document.getElementById('pickup-toast-stack');
 
 const deathOverlay = document.getElementById('death-overlay');
 const deathCauseText = document.getElementById('death-cause');
@@ -35,6 +36,11 @@ const btnClassBack = document.getElementById('btn-class-back');
 const btnClassConfirm = document.getElementById('btn-class-confirm');
 
 const charSheetOverlay = document.getElementById('char-sheet-overlay');
+const charSheetFrame = document.getElementById('char-sheet-frame');
+const chestFrame = document.getElementById('chest-frame');
+const chestGridEl = document.getElementById('chest-grid');
+const chestGridItemsEl = document.getElementById('chest-grid-items');
+const btnCloseChest = document.getElementById('btn-close-chest');
 const charPortraitCanvas = document.getElementById('char-portrait-canvas');
 const charPortraitCaption = document.getElementById('char-portrait-caption');
 const charClassName = document.getElementById('char-class-name');
@@ -226,6 +232,8 @@ const peerHostFlags = new Map(); // peerId -> boolean (true if room creator)
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
+const worldItems = new Map(); // wid -> { wid, templateId, stack, pos, vel, asleep, dropperId, dropGrace, visual }
+const pendingPickupClaims = new Map(); // wid -> timestamp ms (prevents spam claims)
 const enemyManager = createEnemyManager(scene);
 const localGrappleVis = createGrappleVisual(scene);
 const activeEffects = [];
@@ -238,6 +246,7 @@ const invMirror = createInventoryMirror();
 let selectedClassId = 'dwarf';
 let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
 let charSheetOpen = false;
+let openChestId = null; // Non-null chestId when viewing a 5x5 chest alongside Inventory!
 let activeInvTab = 'inventory'; // 'inventory' | 'crafting'
 
 /**
@@ -361,9 +370,17 @@ function clearWorldEntities() {
   }
   worldChests.length = 0;
 
+  for (const wi of worldItems.values()) {
+    scene.remove(wi.visual.group);
+    wi.visual.dispose();
+  }
+  worldItems.clear();
+  pendingPickupClaims.clear();
+
   enemyManager.clear();
   invAuthority.clear();
   invMirror.reset();
+  openChestId = null;
 
   // Finish & free any remaining particle effects cleanly
   for (const eff of activeEffects) {
@@ -453,6 +470,141 @@ function removeFireball(id) {
   scene.remove(item.worldLight);
   item.fb.dispose();
   activeFireballs.delete(id);
+}
+
+// --- Authoritative 2D World Item Entities (Mined Raw Iron & Dropped Items) ---
+function spawnWorldItemEntity(wid, templateId, stack, pos, vel, dropperId = null, dropGrace = 0) {
+  if (worldItems.has(wid)) return;
+  if (!getItemTemplate(templateId)) return;
+  const visual = createWorldItemSprite(templateId, pos);
+  scene.add(visual.group);
+  worldItems.set(wid, {
+    wid,
+    templateId,
+    stack: Math.max(1, Math.floor(stack || 1)),
+    pos: pos.clone(),
+    vel: vel.clone(),
+    asleep: false,
+    dropperId,
+    dropGrace,
+    visual,
+  });
+}
+
+function removeWorldItemEntity(wid) {
+  pendingPickupClaims.delete(wid);
+  const wi = worldItems.get(wid);
+  if (!wi) return false;
+  scene.remove(wi.visual.group);
+  wi.visual.dispose();
+  worldItems.delete(wid);
+  return true;
+}
+
+function authoritySpawnWorldItem(templateId, stack, pos, vel, dropperId = null, dropGrace = 0) {
+  if (!isSimulationAuthority()) return;
+  const wid = makeEntityId('witem');
+  spawnWorldItemEntity(wid, templateId, stack, pos, vel, dropperId, dropGrace);
+  net?.sendEvent({
+    kind: 'witem_spawn',
+    wid,
+    tid: templateId,
+    qty: stack,
+    x: round3(pos.x), y: round3(pos.y), z: round3(pos.z),
+    vx: round3(vel.x), vy: round3(vel.y), vz: round3(vel.z),
+    drp: dropperId || '',
+    gr: round3(dropGrace),
+  });
+}
+
+function authorityDropRawIronForBroken(brokenList) {
+  if (!isSimulationAuthority() || !Array.isArray(brokenList)) return;
+  for (const b of brokenList) {
+    // Strictly MAT_IRON voxels ONLY (NEVER metal platform structures MAT_METAL_SHEET!)
+    if (b.mat !== MAT_IRON) continue;
+    const pos = new THREE.Vector3(b.x, b.y + 0.12, b.z);
+    const vel = new THREE.Vector3(
+      (Math.random() - 0.5) * 2.4,
+      2.6 + Math.random() * 1.2,
+      (Math.random() - 0.5) * 2.4
+    );
+    authoritySpawnWorldItem('raw_iron', 1, pos, vel, null, 0.25);
+  }
+}
+
+// --- Bottom-Right Item Pickup Toast Notification (aggregates rapid pickups cleanly!) ---
+const activePickupToasts = new Map(); // templateId -> { el, qtySpan, total, fadeTimer, removeTimer }
+
+function showPickupNotification(templateId, count) {
+  const tpl = getItemTemplate(templateId);
+  if (!tpl || count <= 0) return;
+
+  sound.playItemPop();
+
+  let entry = activePickupToasts.get(templateId);
+  if (entry) {
+    clearTimeout(entry.fadeTimer);
+    clearTimeout(entry.removeTimer);
+    entry.total += count;
+    entry.qtySpan.textContent = `+${entry.total}`;
+    entry.el.classList.remove('fading');
+  } else {
+    const el = document.createElement('div');
+    el.className = 'pickup-toast';
+    const img = document.createElement('img');
+    img.src = getItemIconDataUrl(templateId);
+    img.alt = tpl.name;
+    const qtySpan = document.createElement('span');
+    qtySpan.className = 'pickup-toast-qty';
+    qtySpan.textContent = `+${count}`;
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = tpl.name;
+    el.appendChild(img);
+    el.appendChild(qtySpan);
+    el.appendChild(nameSpan);
+    pickupToastStack.appendChild(el);
+    entry = { el, qtySpan, total: count, fadeTimer: null, removeTimer: null };
+    activePickupToasts.set(templateId, entry);
+  }
+
+  entry.fadeTimer = setTimeout(() => {
+    entry.el.classList.add('fading');
+  }, 2400);
+  entry.removeTimer = setTimeout(() => {
+    entry.el.remove();
+    if (activePickupToasts.get(templateId) === entry) {
+      activePickupToasts.delete(templateId);
+    }
+  }, 2800);
+}
+
+function authorityProcessWorldPickup(claimerId, wid) {
+  if (!isSimulationAuthority()) return;
+  const wi = worldItems.get(wid);
+  if (!wi) return;
+  if (wi.dropperId === claimerId && wi.dropGrace > 0) return;
+
+  const added = invAuthority.grantItem(claimerId, wi.templateId, wi.stack);
+  if (added <= 0) return;
+
+  const snap = invAuthority.serializePlayer(claimerId);
+  const selfPid = net ? net.selfId : 'local';
+
+  if (added >= wi.stack) {
+    removeWorldItemEntity(wid);
+    net?.sendEvent({ kind: 'witem_remove', wid });
+  } else {
+    wi.stack -= added;
+    net?.sendEvent({ kind: 'witem_update', wid, qty: wi.stack });
+  }
+
+  if (claimerId === selfPid) {
+    invMirror.applySnapshot(snap);
+    showPickupNotification(wi.templateId, added);
+  } else {
+    net?.sendEvent({ kind: 'inv_sync', targetId: claimerId, snap });
+    net?.sendEvent({ kind: 'pickup_notice', targetId: claimerId, tid: wi.templateId, qty: added });
+  }
 }
 
 let damageFlashTimer = null;
@@ -627,6 +779,7 @@ function triggerLocalMine(opId, cells, hx, hy, hz) {
         }
       }
     }
+    authorityDropRawIronForBroken(broken);
   }
 
   const cx = hx !== undefined ? hx : affected[0].x;
@@ -660,6 +813,8 @@ function applyRemoteMine(opId, deltas, primaryMat, broke, hx, hy, hz) {
         }
       }
     }
+    // If a remote guest mined Iron with a pickaxe, authoritative Host spawns the Raw Iron drops!
+    authorityDropRawIronForBroken(broken);
   }
 
   const mat = primaryMat !== undefined ? primaryMat : inferredMat;
@@ -688,6 +843,34 @@ function findNearestDroppedTorch() {
     if (dist < bestDist) {
       bestDist = dist;
       best = t;
+    }
+  }
+  return best;
+}
+
+function findInteractableChest() {
+  if (!activeCave || !Array.isArray(activeCave.chests)) return null;
+  const { origin, dir } = localPlayer.getAimRay();
+  let best = null;
+  let bestScore = Infinity;
+
+  for (const c of activeCave.chests) {
+    const cx = c.pos.x;
+    const cy = c.pos.y + c.height * 0.5;
+    const cz = c.pos.z;
+    const dx = cx - origin.x;
+    const dy = cy - origin.y;
+    const dz = cz - origin.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > 3.2) continue;
+
+    // Must be roughly looking toward the chest (within ~42 deg cone)
+    const dot = (dx * dir.x + dy * dir.y + dz * dir.z) / Math.max(0.001, dist);
+    if (dot < 0.72) continue;
+    const score = dist * (1.25 - dot);
+    if (score < bestScore) {
+      bestScore = score;
+      best = c;
     }
   }
   return best;
@@ -895,12 +1078,17 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
     });
   },
   onPickupRequest() {
-    if (localPlayer.hasTorch()) return;
-    const nearest = findNearestDroppedTorch();
-    if (!nearest) return;
-    if (removeDroppedTorch(nearest.id)) {
-      localPlayer.giveTorch();
-      net?.sendEvent({ kind: 'torch_pickup', tid: nearest.id });
+    if (!localPlayer.hasTorch()) {
+      const nearest = findNearestDroppedTorch();
+      if (nearest && removeDroppedTorch(nearest.id)) {
+        localPlayer.giveTorch();
+        net?.sendEvent({ kind: 'torch_pickup', tid: nearest.id });
+        return;
+      }
+    }
+    const chest = findInteractableChest();
+    if (chest) {
+      openChestUI(chest.id);
     }
   },
 });
@@ -1089,14 +1277,59 @@ function handleGameEvent(evt, senderId) {
       else sound.playGrappleShoot(d);
     }
   } else if (evt.kind === 'inv_intent') {
-    // Only the Single Authoritative Host/Server validates & executes client inventory intents!
+    // Only the Single Authoritative Host/Server validates & executes client inventory/chest intents!
     if (isSimulationAuthority() && senderId && evt.intent) {
-      const { snapshot } = invAuthority.handleIntent(senderId, evt.intent);
-      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: snapshot });
+      const res = invAuthority.handleIntent(senderId, evt.intent);
+      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: res.playerSnap });
+      if (res.chestSnap) {
+        invMirror.applyChestSnapshot(res.chestSnap);
+        net?.sendEvent({ kind: 'chest_sync', snap: res.chestSnap });
+      }
+      if (res.dropped) {
+        const rp = remotePlayers.get(senderId)?.getTargetInfo();
+        const dropPos = rp
+          ? new THREE.Vector3(rp.x, rp.y + (rp.height || 1.6) * 0.65, rp.z)
+          : localPlayer.position.clone().add(new THREE.Vector3(0, 1.0, 0));
+        const dropVel = new THREE.Vector3((Math.random() - 0.5) * 3.0, 2.5, (Math.random() - 0.5) * 3.0);
+        authoritySpawnWorldItem(res.dropped.templateId, res.dropped.stack, dropPos, dropVel, senderId, 1.25);
+      }
     }
   } else if (evt.kind === 'inv_sync') {
     if (net && evt.targetId === net.selfId && evt.snap) {
       invMirror.applySnapshot(evt.snap);
+    }
+  } else if (evt.kind === 'chest_sync') {
+    if (evt.snap) {
+      invMirror.applyChestSnapshot(evt.snap);
+    }
+  } else if (evt.kind === 'chest_req') {
+    if (isSimulationAuthority() && evt.cid) {
+      net?.sendEvent({ kind: 'chest_sync', snap: invAuthority.serializeChest(evt.cid) });
+    }
+  } else if (evt.kind === 'witem_spawn') {
+    if (evt.wid && evt.tid) {
+      spawnWorldItemEntity(
+        evt.wid,
+        evt.tid,
+        evt.qty || 1,
+        new THREE.Vector3(evt.x, evt.y, evt.z),
+        new THREE.Vector3(evt.vx || 0, evt.vy || 0, evt.vz || 0),
+        evt.drp || null,
+        evt.gr || 0
+      );
+    }
+  } else if (evt.kind === 'witem_remove') {
+    if (evt.wid) removeWorldItemEntity(evt.wid);
+  } else if (evt.kind === 'witem_update') {
+    const wi = worldItems.get(evt.wid);
+    if (wi && evt.qty > 0) wi.stack = evt.qty;
+  } else if (evt.kind === 'witem_claim') {
+    if (isSimulationAuthority() && senderId && evt.wid) {
+      authorityProcessWorldPickup(senderId, evt.wid);
+    }
+  } else if (evt.kind === 'pickup_notice') {
+    if (net && evt.targetId === net.selfId && evt.tid) {
+      showPickupNotification(evt.tid, evt.qty || 1);
     }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
@@ -1199,8 +1432,9 @@ function renderCharacterSheetUI() {
   renderInventoryUI();
 }
 
-// --- Server-Authoritative Diablo II / PoE Inventory UI & Page Flippers ---
-const INV_CELL_PX = 35;
+// --- Server-Authoritative Diablo II / PoE Inventory + 5x5 Chest UI & Page Flippers ---
+const INV_CELL_PX = 44;
+const CHEST_CELL_PX = 62;
 
 function setInventoryTab(tabName) {
   activeInvTab = tabName === 'crafting' ? 'crafting' : 'inventory';
@@ -1218,14 +1452,50 @@ function sendInventoryIntent(op, payload = {}) {
   const intent = invMirror.makeIntent(op, payload);
   const selfPid = net ? net.selfId : 'local';
   if (isSimulationAuthority()) {
-    const { snapshot } = invAuthority.handleIntent(selfPid, intent);
-    invMirror.applySnapshot(snapshot);
+    const res = invAuthority.handleIntent(selfPid, intent);
+    invMirror.applySnapshot(res.playerSnap);
+    if (res.chestSnap) {
+      invMirror.applyChestSnapshot(res.chestSnap);
+      net?.sendEvent({ kind: 'chest_sync', snap: res.chestSnap });
+    }
+    if (res.dropped) {
+      const { origin, dir } = localPlayer.getAimRay();
+      const dropPos = origin.clone().addScaledVector(dir, 0.75);
+      const dropVel = dir.clone().multiplyScalar(4.4).add(new THREE.Vector3(0, 1.8, 0));
+      authoritySpawnWorldItem(res.dropped.templateId, res.dropped.stack, dropPos, dropVel, selfPid, 1.25);
+    }
   } else {
     net?.sendEvent({ kind: 'inv_intent', intent });
   }
 }
 
+function buildItemTileEl(item, cellPx) {
+  const tile = document.createElement('div');
+  tile.className = 'inv-item-tile';
+  tile.style.left = `${item.x * cellPx + 1}px`;
+  tile.style.top = `${item.y * cellPx + 1}px`;
+  tile.style.width = `${item.template.w * cellPx - 2}px`;
+  tile.style.height = `${item.template.h * cellPx - 2}px`;
+  tile.style.borderColor = item.template.color || '#d9a446';
+  tile.title = `${item.template.name}${item.stack > 1 ? ` (${item.stack})` : ''}`;
+
+  const img = document.createElement('img');
+  img.className = 'inv-item-icon';
+  img.src = getItemIconDataUrl(item.templateId);
+  img.alt = item.template.name;
+  tile.appendChild(img);
+
+  if (item.stack > 1) {
+    const cnt = document.createElement('span');
+    cnt.className = 'inv-item-count';
+    cnt.textContent = String(item.stack);
+    tile.appendChild(cnt);
+  }
+  return tile;
+}
+
 function buildInventoryGridUI() {
+  // 10x5 Player Backpack Grid (LMB + RMB Minecraft stacking/splitting!)
   invGridEl.innerHTML = '';
   for (let y = 0; y < INV_ROWS; y++) {
     for (let x = 0; x < INV_COLS; x++) {
@@ -1233,16 +1503,43 @@ function buildInventoryGridUI() {
       cell.className = 'inv-cell';
       cell.dataset.gx = String(x);
       cell.dataset.gy = String(y);
-      cell.addEventListener('click', () => {
-        sendInventoryIntent('CLICK_GRID', { x, y });
+      cell.addEventListener('contextmenu', (e) => e.preventDefault());
+      cell.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 && e.button !== 2) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sendInventoryIntent('CLICK_GRID', { x, y, btn: e.button });
       });
       invGridEl.appendChild(cell);
     }
   }
 
+  // 5x5 Shared Wooden Chest Grid (LMB + RMB Minecraft stacking/splitting!)
+  chestGridEl.innerHTML = '';
+  for (let y = 0; y < CHEST_ROWS; y++) {
+    for (let x = 0; x < CHEST_COLS; x++) {
+      const cell = document.createElement('div');
+      cell.className = 'chest-cell';
+      cell.dataset.cx = String(x);
+      cell.dataset.cy = String(y);
+      cell.addEventListener('contextmenu', (e) => e.preventDefault());
+      cell.addEventListener('mousedown', (e) => {
+        if (!openChestId || (e.button !== 0 && e.button !== 2)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        sendInventoryIntent('CLICK_CHEST', { chestId: openChestId, x, y, btn: e.button });
+      });
+      chestGridEl.appendChild(cell);
+    }
+  }
+
   for (const btn of document.querySelectorAll('[data-equip-slot]')) {
-    btn.addEventListener('click', () => {
-      sendInventoryIntent('CLICK_EQUIP', { slot: btn.dataset.equipSlot });
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      sendInventoryIntent('CLICK_EQUIP', { slot: btn.dataset.equipSlot, btn: e.button });
     });
   }
 
@@ -1251,8 +1548,8 @@ function buildInventoryGridUI() {
 
   window.addEventListener('mousemove', (e) => {
     if (!charSheetOpen || invCursorItemEl.classList.contains('hidden')) return;
-    invCursorItemEl.style.left = `${e.clientX + 12}px`;
-    invCursorItemEl.style.top = `${e.clientY + 12}px`;
+    invCursorItemEl.style.left = `${e.clientX - 20}px`;
+    invCursorItemEl.style.top = `${e.clientY - 20}px`;
   });
 }
 
@@ -1269,28 +1566,45 @@ function renderInventoryUI() {
     const itemSpan = btn.querySelector('.equip-slot-item');
     btn.classList.toggle('occupied', Boolean(item));
     if (itemSpan) {
-      itemSpan.textContent = item ? item.template.name : '';
+      itemSpan.innerHTML = '';
+      if (item) {
+        const img = document.createElement('img');
+        img.src = getItemIconDataUrl(item.templateId);
+        img.alt = item.template.name;
+        itemSpan.appendChild(img);
+      }
     }
   }
 
-  // Render spatial grid items (1x1, 1x2, 2x2, 2x3) over the 10x5 backpack
+  // Render spatial grid items (with identical 2D pixel sprites + Minecraft stack counts!)
   invGridItemsEl.innerHTML = '';
   for (const item of invMirror.getGridItems()) {
-    const tile = document.createElement('div');
-    tile.className = 'inv-item-tile';
-    tile.style.left = `${item.x * INV_CELL_PX + 1}px`;
-    tile.style.top = `${item.y * INV_CELL_PX + 1}px`;
-    tile.style.width = `${item.template.w * INV_CELL_PX - 2}px`;
-    tile.style.height = `${item.template.h * INV_CELL_PX - 2}px`;
-    tile.style.borderColor = item.template.color || '#d9a446';
-    tile.textContent = item.template.name;
-    invGridItemsEl.appendChild(tile);
+    invGridItemsEl.appendChild(buildItemTileEl(item, INV_CELL_PX));
   }
 
-  // Floating server-held cursor item indicator
+  // Render active 5x5 Chest items when a chest is open
+  chestGridItemsEl.innerHTML = '';
+  if (openChestId) {
+    for (const item of invMirror.getChestItems(openChestId)) {
+      chestGridItemsEl.appendChild(buildItemTileEl(item, CHEST_CELL_PX));
+    }
+  }
+
+  // Floating server-held cursor item sprite + stack count
   const cursorItem = invMirror.getCursorItem();
   if (cursorItem && charSheetOpen) {
-    invCursorItemEl.textContent = cursorItem.template.name;
+    invCursorItemEl.innerHTML = '';
+    const img = document.createElement('img');
+    img.className = 'inv-item-icon';
+    img.src = getItemIconDataUrl(cursorItem.templateId);
+    img.alt = cursorItem.template.name;
+    invCursorItemEl.appendChild(img);
+    if (cursorItem.stack > 1) {
+      const cnt = document.createElement('span');
+      cnt.className = 'inv-item-count';
+      cnt.textContent = String(cursorItem.stack);
+      invCursorItemEl.appendChild(cnt);
+    }
     invCursorItemEl.classList.remove('hidden');
   } else {
     invCursorItemEl.classList.add('hidden');
@@ -1305,18 +1619,47 @@ invMirror.onChange(() => {
 
 buildInventoryGridUI();
 
+function openChestUI(chestId) {
+  if (!inGame || localPlayer.isDead() || !chestId) return;
+  openChestId = chestId;
+  charSheetOpen = true;
+  setInventoryTab('inventory');
+  sound.playChestOpen();
+
+  if (isSimulationAuthority()) {
+    invMirror.applyChestSnapshot(invAuthority.serializeChest(chestId));
+  } else {
+    net?.sendEvent({ kind: 'chest_req', cid: chestId });
+  }
+
+  renderInventoryUI();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock();
+  }
+  updateOverlays();
+}
+
 function toggleCharacterSheet(forceState = null) {
   if (!inGame || localPlayer.isDead()) return;
   const next = forceState !== null ? Boolean(forceState) : !charSheetOpen;
   if (next === charSheetOpen) return;
+
+  if (!next && openChestId) {
+    // Closing an open chest plays the exact reversed creaky wooden closing sound!
+    sound.playChestClose();
+    openChestId = null;
+  }
+
   charSheetOpen = next;
   if (charSheetOpen) {
+    openChestId = null;
     renderCharacterSheetUI();
     if (document.pointerLockElement === canvas) {
       document.exitPointerLock();
     }
     updateOverlays();
   } else {
+    invCursorItemEl.classList.add('hidden');
     updateOverlays();
     localPlayer.requestLock();
   }
@@ -1366,6 +1709,9 @@ function updateOverlays() {
   deathOverlay.classList.add('hidden');
   if (charSheetOpen) {
     charSheetOverlay.classList.remove('hidden');
+    // Show 5x5 Wooden Chest on left when opened via [E], or Dark Fantasy Character Sheet via [F]
+    charSheetFrame.classList.toggle('hidden', Boolean(openChestId));
+    chestFrame.classList.toggle('hidden', !openChestId);
     pauseOverlay.classList.add('hidden');
     crosshair.classList.add('hidden');
     pickupPrompt.classList.add('hidden');
@@ -1446,6 +1792,22 @@ function enterRoom(code, hostRole) {
             targetId: peerId,
             snap: invAuthority.serializePlayer(peerId),
           });
+          // Also sync existing ground world items & non-empty chests to late-joining peers
+          for (const wi of worldItems.values()) {
+            net?.sendEvent({
+              kind: 'witem_spawn',
+              wid: wi.wid,
+              tid: wi.templateId,
+              qty: wi.stack,
+              x: round3(wi.pos.x), y: round3(wi.pos.y), z: round3(wi.pos.z),
+              vx: 0, vy: 0, vz: 0,
+              drp: '',
+              gr: 0,
+            });
+          }
+          for (const cs of invAuthority.serializeAllChests()) {
+            net?.sendEvent({ kind: 'chest_sync', snap: cs });
+          }
         }
       }
     },
@@ -1680,8 +2042,22 @@ btnCloseCharSheet.addEventListener('click', () => {
   toggleCharacterSheet(false);
 });
 
-charSheetOverlay.addEventListener('click', (e) => {
-  if (e.target === charSheetOverlay) {
+btnCloseChest.addEventListener('click', () => {
+  toggleCharacterSheet(false);
+});
+
+charSheetOverlay.addEventListener('contextmenu', (e) => {
+  if (charSheetOpen) e.preventDefault();
+});
+
+charSheetOverlay.addEventListener('mousedown', (e) => {
+  if (e.target !== charSheetOverlay) return;
+  if (e.button !== 0 && e.button !== 2) return;
+  // Explicitly clicking OUTSIDE the inventory/chest windows while holding an item drops it into the 3D world!
+  if (invMirror.getCursorItem()) {
+    e.preventDefault();
+    sendInventoryIntent('DROP_CURSOR', { btn: e.button });
+  } else if (e.button === 0) {
     toggleCharacterSheet(false);
   }
 });
@@ -1693,6 +2069,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF' && !e.repeat) {
     e.preventDefault();
     toggleCharacterSheet();
+  } else if (e.code === 'KeyE' && !e.repeat && openChestId) {
+    e.preventDefault();
+    toggleCharacterSheet(false);
   } else if (e.code === 'Escape' && charSheetOpen) {
     toggleCharacterSheet(false);
   } else if (e.code === 'BracketLeft') {
@@ -1875,6 +2254,9 @@ function animate() {
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
       pickupPrompt.textContent = '[E] Pick up Torch';
       pickupPrompt.classList.remove('hidden');
+    } else if (localPlayer.isLocked() && findInteractableChest()) {
+      pickupPrompt.textContent = '[E] Open Chest';
+      pickupPrompt.classList.remove('hidden');
     } else if (localPlayer.isLocked() && aimedAlly) {
       pickupPrompt.textContent = '[LMB] Heal Ally';
       pickupPrompt.classList.remove('hidden');
@@ -1959,6 +2341,44 @@ function animate() {
     for (const ch of worldChests) {
       ch.updateLighting(activeLights);
     }
+
+    // Step 2D World Item Entities (Mined Raw Iron & Dropped Items) + Walk-Over Pickup!
+    const selfPid = net ? net.selfId : 'local';
+    const nowMs = performance.now();
+    for (const wi of Array.from(worldItems.values())) {
+      if (wi.dropGrace > 0) wi.dropGrace = Math.max(0, wi.dropGrace - dt);
+
+      if (wi.asleep) {
+        if (activeCave.sampleDensity(wi.pos.x, wi.pos.y - 0.30, wi.pos.z) <= 0) {
+          wi.asleep = false;
+        }
+      } else {
+        const { shouldSleep } = activeCave.stepTorchProjectile(wi.pos, wi.vel, dt);
+        wi.visual.group.position.copy(wi.pos);
+        if (shouldSleep) wi.asleep = true;
+      }
+
+      wi.visual.updateVisual(elapsed, activeLights);
+
+      // Walk-over automatic pickup (respects dropper's short throw grace period)
+      if (!localPlayer.isDead() && !(wi.dropperId === selfPid && wi.dropGrace > 0)) {
+        const dx = localPlayer.position.x - wi.pos.x;
+        const dy = (localPlayer.position.y + characterSheet.getBody().height * 0.45) - (wi.pos.y + 0.25);
+        const dz = localPlayer.position.z - wi.pos.z;
+        if (dx * dx + dz * dz < 1.35 * 1.35 && Math.abs(dy) < 1.35) {
+          if (auth) {
+            authorityProcessWorldPickup(selfPid, wi.wid);
+          } else {
+            const lastClaim = pendingPickupClaims.get(wi.wid) || 0;
+            if (nowMs - lastClaim > 350) {
+              pendingPickupClaims.set(wi.wid, nowMs);
+              net?.sendEvent({ kind: 'witem_claim', wid: wi.wid });
+            }
+          }
+        }
+      }
+    }
+
     for (const rp of remotePlayers.values()) {
       rp.updateLighting(activeLights);
     }

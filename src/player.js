@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WALKABLE_NORMAL_Y } from './dungeon.js';
-import { ITEM_META } from './classes.js?v=5';
+import { ITEM_META } from './classes.js?v=6';
 
 const GROUND_ACCEL = 18.0;
 const GROUND_FRICTION = 5.0;

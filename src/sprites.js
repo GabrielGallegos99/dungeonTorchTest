@@ -737,20 +737,18 @@ function buildPickaxeOverlayFrames() {
     ], color);
   }
 
-  // 5 Minecraft-like forward-depth swing keyframes:
-  //   pitch > 0 tips the head FORWARD into depth (-Z/+Z away from player into the block ahead!)
-  //   tz increases during strike so the tool visibly plunges deeper into the scene!
+  // 5 Minecraft-like forward-depth swing keyframes (strictly framed inside 200x125 so zero clipping!):
   const rigs = [
     // 0: Idle (3/4 view at bottom-right, blade aligned forward into depth)
-    { tx: 0.72, ty: -0.44, tz: 1.52, pitch:  0.18, yaw: -0.32, roll:  0.10 },
-    // 1: Slight raise & pull closer to wind up before chopping forward
-    { tx: 0.74, ty: -0.26, tz: 1.44, pitch: -0.22, yaw: -0.26, roll:  0.04 },
+    { tx: 0.56, ty: -0.44, tz: 1.66, pitch:  0.18, yaw: -0.26, roll:  0.08 },
+    // 1: Lift & pull slightly closer to wind up before chopping forward (fully inside frame!)
+    { tx: 0.54, ty: -0.26, tz: 1.60, pitch: -0.18, yaw: -0.20, roll:  0.03 },
     // 2: Mid forward chop plunging toward crosshair depth!
-    { tx: 0.56, ty: -0.34, tz: 1.72, pitch:  0.72, yaw: -0.16, roll:  0.22 },
+    { tx: 0.44, ty: -0.34, tz: 1.82, pitch:  0.72, yaw: -0.14, roll:  0.20 },
     // 3: Deep forward impact thrust straight into the block ahead!
-    { tx: 0.44, ty: -0.52, tz: 1.98, pitch:  1.22, yaw: -0.08, roll:  0.28 },
+    { tx: 0.34, ty: -0.50, tz: 2.04, pitch:  1.18, yaw: -0.06, roll:  0.24 },
     // 4: Recoil pull-back returning smoothly to idle
-    { tx: 0.62, ty: -0.54, tz: 1.66, pitch:  0.60, yaw: -0.24, roll:  0.18 },
+    { tx: 0.48, ty: -0.52, tz: 1.76, pitch:  0.58, yaw: -0.20, roll:  0.16 },
   ];
 
   for (let f = 0; f < 5; f++) {
@@ -1077,6 +1075,93 @@ let _slimeFrames = null;
 let _spawnerFrames = null;
 let _chipTextures = new Map();
 let _playerTextures = new Map();
+let _itemIconCanvases = new Map();
+let _itemIconDataUrls = new Map();
+let _itemSpriteTextures = new Map();
+
+/**
+ * Shared 24x24 pixel-art Item Sprites used IDENTICALLY both inside Inventory/Chest UI
+ * and as 2D world billboard sprites when dropped or mined!
+ */
+function buildItemIconCanvas(templateId) {
+  return makePixelCanvas(24, 24, (ctx) => {
+    if (templateId === 'raw_iron') {
+      // Rough jagged chunk of dirty raw iron ore (metallic grey veins + earthy dirt clumps + dull steel glints)
+      const drawPoly = (pts, color) => {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        ctx.fill();
+      };
+      // Crisp dark rugged outer silhouette
+      drawPoly([[4, 15], [5, 8], [10, 4], [17, 5], [21, 10], [20, 17], [15, 21], [7, 20]], '#161414');
+      // Base rough ironstone body
+      drawPoly([[5, 15], [6, 9], [11, 5], [16, 6], [20, 11], [19, 16], [14, 20], [8, 19]], '#5e626b');
+      // Darker shadowed iron facet on bottom-right
+      drawPoly([[12, 12], [20, 11], [19, 16], [14, 20], [9, 19]], '#3e414a');
+      // Rough earthy brown dirt clods crusted onto the raw ore chunk!
+      pxRect(ctx, 6, 14, 5, 4, '#5e4028');
+      pxRect(ctx, 7, 15, 3, 2, '#7a5436');
+      pxRect(ctx, 14, 7, 4, 4, '#543822');
+      pxRect(ctx, 15, 8, 2, 2, '#734f32');
+      pxRect(ctx, 13, 16, 4, 3, '#4a311e');
+      pxRect(ctx, 10, 11, 3, 2, '#5c3f28');
+      // Exposed dull-silver metallic iron ridges & specular glints
+      drawPoly([[7, 10], [11, 6], [14, 8], [12, 12], [8, 12]], '#949ca8');
+      pxRect(ctx, 9, 7, 3, 2, '#cfd6e0');
+      pxRect(ctx, 8, 9, 2, 2, '#b6bfcc');
+      pxRect(ctx, 15, 12, 3, 2, '#8b94a3');
+      pxRect(ctx, 16, 12, 1, 1, '#dce3ed');
+      pxRect(ctx, 10, 16, 2, 2, '#9aa3b2');
+      // Crevice crack lines
+      pxRect(ctx, 12, 9, 1, 4, '#25272e');
+      pxRect(ctx, 13, 13, 2, 1, '#25272e');
+      return;
+    }
+
+    // Fallback clean pixel-art icons for equipment templates
+    const colors = {
+      iron_helm:    ['#222630', '#7c8699', '#bcc6d9'],
+      leather_vest: ['#26160c', '#7a4926', '#a86b3d'],
+      miner_gloves: ['#24150c', '#6e4526', '#9e683b'],
+      rope_belt:    ['#24150c', '#694020', '#d9a432'],
+      cavern_boots: ['#1c130d', '#573a25', '#855a3b'],
+      ember_ring:   ['#2b1208', '#d96e26', '#ffe078'],
+      vital_amulet: ['#2b1e08', '#d9a432', '#fff099'],
+      glow_trinket: ['#0d2415', '#3bc462', '#a8ffbf'],
+    };
+    const [dark, mid, hi] = colors[templateId] || ['#1c1c24', '#858b99', '#cfd6e6'];
+    pxRect(ctx, 4, 4, 16, 16, dark);
+    pxRect(ctx, 6, 6, 12, 12, mid);
+    pxRect(ctx, 6, 6, 5, 5, hi);
+  });
+}
+
+export function getItemIconDataUrl(templateId) {
+  if (_itemIconDataUrls.has(templateId)) return _itemIconDataUrls.get(templateId);
+  let c = _itemIconCanvases.get(templateId);
+  if (!c) {
+    c = buildItemIconCanvas(templateId);
+    _itemIconCanvases.set(templateId, c);
+  }
+  const url = c.toDataURL();
+  _itemIconDataUrls.set(templateId, url);
+  return url;
+}
+
+export function getItemSpriteTexture(templateId) {
+  if (_itemSpriteTextures.has(templateId)) return _itemSpriteTextures.get(templateId);
+  let c = _itemIconCanvases.get(templateId);
+  if (!c) {
+    c = buildItemIconCanvas(templateId);
+    _itemIconCanvases.set(templateId, c);
+  }
+  const tex = canvasToSpriteTexture(c);
+  _itemSpriteTextures.set(templateId, tex);
+  return tex;
+}
 
 /**
  * 2D Pixel-art fired Grappling Hook claw sprite (20x20) for world billboard rendering.

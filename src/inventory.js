@@ -1,19 +1,23 @@
 /**
- * Server-Authoritative Diablo II / Path of Exile Style Grid Inventory Engine.
+ * Server-Authoritative Diablo II / Path of Exile Style Grid Inventory + 5x5 Chests + Minecraft Stack Rules.
  *
  * Strictly DOM-free so the exact same Authority module runs on our Listen-Host today
- * and drops directly onto a dedicated Node/WebSocket server tomorrow with zero client rewrite!
+ * and drops directly onto a dedicated server tomorrow with zero client rewrite!
  *
- * Security & Consistency Guarantees (per INVENTORY_ARCHITECTURE_REFERENCE.md):
- *  - Items exist ONLY on the Server/Authority with server-minted unique instance IDs (`uid`).
- *  - Clients emit sequenced Intents (`CLICK_GRID`, `CLICK_EQUIP`) and NEVER mutate item state directly.
- *  - Flat Uint32Array(50) spatial occupancy grid (10x5) with O(w*h) bounds & overlap checks.
- *  - Atomic single-overlap Diablo II / PoE swaps & server-persisted cursor slot (zero dupe/loss!).
+ * Supported Minecraft-Style Click Rules (100% Server-Validated):
+ *  - LMB (button 0): pick up stack / place full stack / merge identical stacks / atomic single-overlap swap.
+ *  - RMB (button 2): split stack rounded UP onto cursor (ceil(n/2)) / place 1 item into empty or matching stack / swap.
+ *  - Explicit Drop Outside Window (`DROP_CURSOR`): LMB drops full cursor stack, RMB drops 1 item into the 3D world.
+ *  - Shared 5x5 Chest Containers (`CLICK_CHEST`): synchronized authoritatively across all players!
  */
 
 export const INV_COLS = 10;
 export const INV_ROWS = 5;
 export const INV_CELL_COUNT = INV_COLS * INV_ROWS;
+
+export const CHEST_COLS = 5;
+export const CHEST_ROWS = 5;
+export const CHEST_CELL_COUNT = CHEST_COLS * CHEST_ROWS;
 
 export const EQUIP_SLOT_DEFS = {
   helmet:   { key: 'helmet',   label: 'Helmet',    accepts: 'helmet' },
@@ -32,18 +36,18 @@ export const EQUIP_SLOT_KEYS = Object.keys(EQUIP_SLOT_DEFS);
 
 /**
  * Immutable Read-Only Item Template Catalog (shared by Authority & Client Renderer).
- * Clients NEVER invent stats—only Authority mints instances referencing these templateIds.
- * Ready for future chest loot, enemy drops, and crafting recipes!
+ * Clients NEVER invent stats or stacks—only Authority mints instances referencing these templateIds.
  */
 export const ITEM_CATALOG = {
-  iron_helm:     { id: 'iron_helm',     name: 'Iron Cap',         slot: 'helmet',  w: 2, h: 2, color: '#8a95a8', stats: { maxHealth: { flat: 10 } } },
-  leather_vest:  { id: 'leather_vest',  name: 'Delver Jerkin',    slot: 'chest',   w: 2, h: 3, color: '#8c5a32', stats: { maxHealth: { flat: 18 } } },
-  miner_gloves:  { id: 'miner_gloves',  name: 'Miner Gloves',     slot: 'gloves',  w: 2, h: 2, color: '#754c2e', stats: { mineCooldown: { mult: 0.92 } } },
-  rope_belt:     { id: 'rope_belt',     name: 'Sturdy Belt',      slot: 'belt',    w: 2, h: 1, color: '#6b4322', stats: { maxHealth: { flat: 8 } } },
-  cavern_boots:  { id: 'cavern_boots',  name: 'Cavern Boots',     slot: 'boots',   w: 2, h: 2, color: '#593b25', stats: { moveSpeed: { flat: 0.25 } } },
-  ember_ring:    { id: 'ember_ring',    name: 'Ember Band',       slot: 'ring',    w: 1, h: 1, color: '#e6782e', stats: { fireballCooldown: { mult: 0.92 } } },
-  vital_amulet:  { id: 'vital_amulet',  name: 'Amber Talisman',   slot: 'amulet',  w: 1, h: 1, color: '#e6b83e', stats: { maxHealth: { flat: 12 } } },
-  glow_trinket:  { id: 'glow_trinket',  name: 'Lumen Charm',      slot: 'trinket', w: 1, h: 1, color: '#70e094', stats: { jumpVelocity: { flat: 0.20 } } },
+  raw_iron:     { id: 'raw_iron',     name: 'Raw Iron',       slot: null,      w: 1, h: 1, maxStack: 64, color: '#8f98a6', stats: null },
+  iron_helm:    { id: 'iron_helm',    name: 'Iron Cap',       slot: 'helmet',  w: 2, h: 2, maxStack: 1,  color: '#8a95a8', stats: { maxHealth: { flat: 10 } } },
+  leather_vest: { id: 'leather_vest', name: 'Delver Jerkin',  slot: 'chest',   w: 2, h: 3, maxStack: 1,  color: '#8c5a32', stats: { maxHealth: { flat: 18 } } },
+  miner_gloves: { id: 'miner_gloves', name: 'Miner Gloves',   slot: 'gloves',  w: 2, h: 2, maxStack: 1,  color: '#754c2e', stats: { mineCooldown: { mult: 0.92 } } },
+  rope_belt:    { id: 'rope_belt',    name: 'Sturdy Belt',    slot: 'belt',    w: 2, h: 1, maxStack: 1,  color: '#6b4322', stats: { maxHealth: { flat: 8 } } },
+  cavern_boots: { id: 'cavern_boots', name: 'Cavern Boots',   slot: 'boots',   w: 2, h: 2, maxStack: 1,  color: '#593b25', stats: { moveSpeed: { flat: 0.25 } } },
+  ember_ring:   { id: 'ember_ring',   name: 'Ember Band',     slot: 'ring',    w: 1, h: 1, maxStack: 1,  color: '#e6782e', stats: { fireballCooldown: { mult: 0.92 } } },
+  vital_amulet: { id: 'vital_amulet', name: 'Amber Talisman', slot: 'amulet',  w: 1, h: 1, maxStack: 1,  color: '#e6b83e', stats: { maxHealth: { flat: 12 } } },
+  glow_trinket: { id: 'glow_trinket', name: 'Lumen Charm',    slot: 'trinket', w: 1, h: 1, maxStack: 1,  color: '#70e094', stats: { jumpVelocity: { flat: 0.20 } } },
 };
 
 function makeEmptyEquipment() {
@@ -52,17 +56,61 @@ function makeEmptyEquipment() {
   return eq;
 }
 
-function getTemplate(templateId) {
+export function getItemTemplate(templateId) {
   return ITEM_CATALOG[templateId] || null;
 }
 
+// --- Shared Low-Level Spatial Grid Helpers ---
+function clearFootprint(grid, cols, uid, x, y, w, h) {
+  if (x < 0 || y < 0) return;
+  for (let dy = 0; dy < h; dy++) {
+    const row = (y + dy) * cols;
+    for (let dx = 0; dx < w; dx++) {
+      if (grid[row + x + dx] === uid) grid[row + x + dx] = 0;
+    }
+  }
+}
+
+function writeFootprint(grid, cols, uid, x, y, w, h) {
+  for (let dy = 0; dy < h; dy++) {
+    const row = (y + dy) * cols;
+    for (let dx = 0; dx < w; dx++) {
+      grid[row + x + dx] = uid;
+    }
+  }
+}
+
+function collectOverlaps(grid, cols, rows, x, y, w, h) {
+  if (x < 0 || y < 0 || x + w > cols || y + h > rows) return null;
+  const found = new Set();
+  for (let dy = 0; dy < h; dy++) {
+    const row = (y + dy) * cols;
+    for (let dx = 0; dx < w; dx++) {
+      const occ = grid[row + x + dx];
+      if (occ !== 0) found.add(occ);
+    }
+  }
+  return found;
+}
+
+function findFirstFit(grid, cols, rows, w, h) {
+  for (let y = 0; y <= rows - h; y++) {
+    for (let x = 0; x <= cols - w; x++) {
+      const ov = collectOverlaps(grid, cols, rows, x, y, w, h);
+      if (ov && ov.size === 0) return { x, y };
+    }
+  }
+  return null;
+}
+
 // ============================================================================
-// 1. SERVER / HOST AUTHORITATIVE INVENTORY MANAGER
+// 1. SERVER / HOST AUTHORITATIVE INVENTORY & CHEST MANAGER
 // ============================================================================
 
 export function createInventoryAuthority() {
   let nextUid = 1;
-  const players = new Map(); // playerId -> canonical inventory record
+  const players = new Map(); // playerId -> canonical player inventory record
+  const chests = new Map();  // chestId  -> canonical 5x5 chest container record
 
   function ensurePlayer(playerId) {
     let rec = players.get(playerId);
@@ -73,145 +121,219 @@ export function createInventoryAuthority() {
         cursorUid: 0,
         equipment: makeEmptyEquipment(),
         grid: new Uint32Array(INV_CELL_COUNT),
-        items: new Map(), // uid -> { uid, templateId, x, y, stack } (x = -1 when equipped or on cursor)
+        items: new Map(), // uid -> { uid, templateId, x, y, stack }
       };
       players.set(playerId, rec);
     }
     return rec;
   }
 
-  function clearFootprint(rec, uid, x, y, w, h) {
-    if (x < 0 || y < 0) return;
-    for (let dy = 0; dy < h; dy++) {
-      const row = (y + dy) * INV_COLS;
-      for (let dx = 0; dx < w; dx++) {
-        if (rec.grid[row + x + dx] === uid) {
-          rec.grid[row + x + dx] = 0;
-        }
-      }
+  function ensureChest(chestId) {
+    let ch = chests.get(chestId);
+    if (!ch) {
+      ch = {
+        id: chestId,
+        version: 1,
+        cols: CHEST_COLS,
+        rows: CHEST_ROWS,
+        grid: new Uint32Array(CHEST_CELL_COUNT),
+        items: new Map(), // uid -> { uid, templateId, x, y, stack }
+      };
+      chests.set(chestId, ch);
     }
-  }
-
-  function writeFootprint(rec, uid, x, y, w, h) {
-    for (let dy = 0; dy < h; dy++) {
-      const row = (y + dy) * INV_COLS;
-      for (let dx = 0; dx < w; dx++) {
-        rec.grid[row + x + dx] = uid;
-      }
-    }
-  }
-
-  function collectOverlaps(rec, x, y, w, h) {
-    if (x < 0 || y < 0 || x + w > INV_COLS || y + h > INV_ROWS) return null;
-    const found = new Set();
-    for (let dy = 0; dy < h; dy++) {
-      const row = (y + dy) * INV_COLS;
-      for (let dx = 0; dx < w; dx++) {
-        const occ = rec.grid[row + x + dx];
-        if (occ !== 0) found.add(occ);
-      }
-    }
-    return found;
-  }
-
-  function findFirstFit(rec, w, h) {
-    for (let y = 0; y <= INV_ROWS - h; y++) {
-      for (let x = 0; x <= INV_COLS - w; x++) {
-        const ov = collectOverlaps(rec, x, y, w, h);
-        if (ov && ov.size === 0) return { x, y };
-      }
-    }
-    return null;
+    return ch;
   }
 
   /**
-   * Server-side item minting (used for future chest loot, drops, & crafting outputs).
+   * Server-side item granting: merges into existing partial stacks first, then places in free grid slots.
+   * Returns exact count actually added (0 if completely full).
    */
-  function grantItem(playerId, templateId, stack = 1) {
-    const tpl = getTemplate(templateId);
-    if (!tpl) return null;
+  function grantItem(playerId, templateId, count = 1) {
+    const tpl = getItemTemplate(templateId);
+    if (!tpl || count <= 0) return 0;
     const rec = ensurePlayer(playerId);
-    const fit = findFirstFit(rec, tpl.w, tpl.h);
-    if (!fit) return null;
+    const maxStack = tpl.maxStack || 1;
+    let remaining = Math.floor(count);
+    let added = 0;
 
-    const uid = nextUid++;
-    const item = { uid, templateId, x: fit.x, y: fit.y, stack };
-    rec.items.set(uid, item);
-    writeFootprint(rec, uid, fit.x, fit.y, tpl.w, tpl.h);
-    rec.version++;
-    return item;
+    // 1. Fill existing partial stacks in player's backpack grid first
+    if (maxStack > 1) {
+      for (const it of rec.items.values()) {
+        if (remaining <= 0) break;
+        if (it.x >= 0 && it.templateId === templateId && it.stack < maxStack) {
+          const room = maxStack - it.stack;
+          const add = Math.min(room, remaining);
+          it.stack += add;
+          remaining -= add;
+          added += add;
+        }
+      }
+    }
+
+    // 2. Place remaining into new grid slots
+    while (remaining > 0) {
+      const fit = findFirstFit(rec.grid, INV_COLS, INV_ROWS, tpl.w, tpl.h);
+      if (!fit) break;
+      const take = Math.min(maxStack, remaining);
+      const uid = nextUid++;
+      const item = { uid, templateId, x: fit.x, y: fit.y, stack: take };
+      rec.items.set(uid, item);
+      writeFootprint(rec.grid, INV_COLS, uid, fit.x, fit.y, tpl.w, tpl.h);
+      remaining -= take;
+      added += take;
+    }
+
+    if (added > 0) rec.version++;
+    return added;
+  }
+
+  /**
+   * Shared Minecraft-style LMB/RMB spatial grid click handler operating between
+   * `playerRec` (owner of cursor) and `targetContainer` (either `playerRec` itself or a shared `5x5` chest!).
+   */
+  function executeGridClick(playerRec, container, cols, rows, gx, gy, button) {
+    if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) return false;
+    const isRight = button === 2;
+    const isSameContainer = container === playerRec;
+
+    // Helper: move an item object cleanly between playerRec.items and chest.items
+    const transferToPlayerCursor = (item) => {
+      if (!isSameContainer) {
+        container.items.delete(item.uid);
+        playerRec.items.set(item.uid, item);
+      }
+      item.x = -1;
+      item.y = -1;
+      playerRec.cursorUid = item.uid;
+    };
+
+    const transferFromCursorToContainer = (item, px, py, tpl) => {
+      if (!isSameContainer) {
+        playerRec.items.delete(item.uid);
+        container.items.set(item.uid, item);
+      }
+      item.x = px;
+      item.y = py;
+      writeFootprint(container.grid, cols, item.uid, px, py, tpl.w, tpl.h);
+    };
+
+    // CASE 1: Cursor is EMPTY -> Pick up (LMB = full stack, RMB = split rounded UP onto cursor!)
+    if (playerRec.cursorUid === 0) {
+      const occUid = container.grid[gy * cols + gx];
+      if (occUid === 0) return false;
+      const item = container.items.get(occUid);
+      const tpl = item && getItemTemplate(item.templateId);
+      if (!item || !tpl) return false;
+
+      if (isRight && item.stack > 1) {
+        // Minecraft right-click split: ceil(stack / 2) onto cursor, floor(stack / 2) stays in slot!
+        const take = Math.ceil(item.stack / 2);
+        item.stack -= take;
+        const splitUid = nextUid++;
+        const splitItem = { uid: splitUid, templateId: item.templateId, x: -1, y: -1, stack: take };
+        playerRec.items.set(splitUid, splitItem);
+        playerRec.cursorUid = splitUid;
+        return true;
+      }
+
+      // LMB (or RMB on stack of 1): pick up full item onto cursor
+      clearFootprint(container.grid, cols, occUid, item.x, item.y, tpl.w, tpl.h);
+      transferToPlayerCursor(item);
+      return true;
+    }
+
+    // CASE 2: Cursor HOLDS an item -> Place / Stack / Place-1 (RMB) / Swap!
+    const curItem = playerRec.items.get(playerRec.cursorUid);
+    const curTpl = curItem && getItemTemplate(curItem.templateId);
+    if (!curItem || !curTpl) {
+      playerRec.cursorUid = 0;
+      return false;
+    }
+
+    const px = Math.min(gx, cols - curTpl.w);
+    const py = Math.min(gy, rows - curTpl.h);
+    const overlaps = collectOverlaps(container.grid, cols, rows, px, py, curTpl.w, curTpl.h);
+    if (!overlaps) return false;
+
+    // 2A: Target cells are EMPTY
+    if (overlaps.size === 0) {
+      if (isRight && curItem.stack > 1) {
+        // Minecraft right-click while holding stack -> place exactly 1 item!
+        curItem.stack -= 1;
+        const singleUid = nextUid++;
+        const singleItem = { uid: singleUid, templateId: curItem.templateId, x: px, y: py, stack: 1 };
+        container.items.set(singleUid, singleItem);
+        writeFootprint(container.grid, cols, singleUid, px, py, curTpl.w, curTpl.h);
+        return true;
+      }
+      // Place entire cursor item/stack
+      transferFromCursorToContainer(curItem, px, py, curTpl);
+      playerRec.cursorUid = 0;
+      return true;
+    }
+
+    // 2B: Single overlapped item -> Merge if same stackable item, else Atomic Swap!
+    if (overlaps.size === 1) {
+      const otherUid = overlaps.values().next().value;
+      const otherItem = container.items.get(otherUid);
+      const otherTpl = otherItem && getItemTemplate(otherItem.templateId);
+      if (!otherItem || !otherTpl) return false;
+
+      const maxStack = curTpl.maxStack || 1;
+      if (otherItem.templateId === curItem.templateId && maxStack > 1 && otherItem.stack < maxStack) {
+        const want = isRight ? 1 : curItem.stack;
+        const add = Math.min(maxStack - otherItem.stack, want);
+        if (add > 0) {
+          otherItem.stack += add;
+          curItem.stack -= add;
+          if (curItem.stack <= 0) {
+            playerRec.items.delete(curItem.uid);
+            playerRec.cursorUid = 0;
+          }
+          return true;
+        }
+      }
+
+      // Atomic Diablo II / Minecraft Swap!
+      clearFootprint(container.grid, cols, otherUid, otherItem.x, otherItem.y, otherTpl.w, otherTpl.h);
+      transferFromCursorToContainer(curItem, px, py, curTpl);
+      transferToPlayerCursor(otherItem);
+      return true;
+    }
+
+    return false;
   }
 
   /**
    * Processes a single sequenced Client Intent atomically with zero-dupe guarantees.
-   * Returns { changed: boolean, snapshot } so caller can sync authoritative truth back to client.
+   * Returns { changed, chestChangedId, dropped, playerSnap, chestSnap }
    */
   function handleIntent(playerId, intent) {
     const rec = ensurePlayer(playerId);
     if (!intent || typeof intent !== 'object') {
-      return { changed: false, snapshot: serializePlayer(playerId) };
+      return { changed: false, chestChangedId: null, dropped: null, playerSnap: serializePlayer(playerId), chestSnap: null };
     }
 
     const seq = Number(intent.seq) || 0;
     if (seq > 0 && seq <= rec.lastClientSeq) {
-      // Idempotent guard: discard duplicate/reordered intent packets
-      return { changed: false, snapshot: serializePlayer(playerId) };
+      return { changed: false, chestChangedId: null, dropped: null, playerSnap: serializePlayer(playerId), chestSnap: null };
     }
     if (seq > 0) rec.lastClientSeq = seq;
 
     let changed = false;
+    let chestChangedId = null;
+    let dropped = null;
+    const button = intent.btn === 2 ? 2 : 0;
 
     if (intent.op === 'CLICK_GRID') {
-      const gx = Math.floor(Number(intent.x));
-      const gy = Math.floor(Number(intent.y));
-      if (gx >= 0 && gx < INV_COLS && gy >= 0 && gy < INV_ROWS) {
-        if (rec.cursorUid === 0) {
-          // Pick up item occupying (gx, gy) into server-side cursor slot
-          const occUid = rec.grid[gy * INV_COLS + gx];
-          if (occUid !== 0) {
-            const item = rec.items.get(occUid);
-            const tpl = item && getTemplate(item.templateId);
-            if (item && tpl) {
-              clearFootprint(rec, occUid, item.x, item.y, tpl.w, tpl.h);
-              item.x = -1;
-              item.y = -1;
-              rec.cursorUid = occUid;
-              changed = true;
-            }
-          }
-        } else {
-          // Place or Atomically Swap cursor item into (gx, gy)
-          const curItem = rec.items.get(rec.cursorUid);
-          const curTpl = curItem && getTemplate(curItem.templateId);
-          if (curItem && curTpl) {
-            // Clamp anchor cleanly when clicking near right/bottom edge with a multi-cell item
-            const px = Math.min(gx, INV_COLS - curTpl.w);
-            const py = Math.min(gy, INV_ROWS - curTpl.h);
-            const overlaps = collectOverlaps(rec, px, py, curTpl.w, curTpl.h);
-            if (overlaps && overlaps.size === 0) {
-              curItem.x = px;
-              curItem.y = py;
-              writeFootprint(rec, curItem.uid, px, py, curTpl.w, curTpl.h);
-              rec.cursorUid = 0;
-              changed = true;
-            } else if (overlaps && overlaps.size === 1) {
-              // Diablo II / PoE single-overlap atomic swap!
-              const otherUid = overlaps.values().next().value;
-              const otherItem = rec.items.get(otherUid);
-              const otherTpl = otherItem && getTemplate(otherItem.templateId);
-              if (otherItem && otherTpl) {
-                clearFootprint(rec, otherUid, otherItem.x, otherItem.y, otherTpl.w, otherTpl.h);
-                otherItem.x = -1;
-                otherItem.y = -1;
-                curItem.x = px;
-                curItem.y = py;
-                writeFootprint(rec, curItem.uid, px, py, curTpl.w, curTpl.h);
-                rec.cursorUid = otherUid;
-                changed = true;
-              }
-            }
-          }
-        }
+      changed = executeGridClick(rec, rec, INV_COLS, INV_ROWS, Math.floor(Number(intent.x)), Math.floor(Number(intent.y)), button);
+    } else if (intent.op === 'CLICK_CHEST' && typeof intent.chestId === 'string' && intent.chestId) {
+      const ch = ensureChest(intent.chestId);
+      const ok = executeGridClick(rec, ch, ch.cols, ch.rows, Math.floor(Number(intent.x)), Math.floor(Number(intent.y)), button);
+      if (ok) {
+        changed = true;
+        chestChangedId = ch.id;
+        ch.version++;
       }
     } else if (intent.op === 'CLICK_EQUIP') {
       const slotKey = String(intent.slot || '');
@@ -219,31 +341,49 @@ export function createInventoryAuthority() {
       if (slotDef) {
         const currentEquippedUid = rec.equipment[slotKey] || 0;
         if (rec.cursorUid === 0) {
-          // Unequip into server-side cursor slot
           if (currentEquippedUid !== 0) {
             rec.equipment[slotKey] = 0;
             rec.cursorUid = currentEquippedUid;
             changed = true;
           }
         } else {
-          // Validate item slot type before equipping/swapping!
           const curItem = rec.items.get(rec.cursorUid);
-          const curTpl = curItem && getTemplate(curItem.templateId);
+          const curTpl = curItem && getItemTemplate(curItem.templateId);
           if (curItem && curTpl && curTpl.slot === slotDef.accepts) {
             rec.equipment[slotKey] = curItem.uid;
             curItem.x = -1;
             curItem.y = -1;
-            rec.cursorUid = currentEquippedUid; // 0 if empty, or swapped-out item uid!
+            rec.cursorUid = currentEquippedUid;
             changed = true;
           }
         }
       }
+    } else if (intent.op === 'DROP_CURSOR') {
+      // Explicit drop outside inventory window: LMB drops full stack, RMB drops 1 item!
+      if (rec.cursorUid !== 0) {
+        const curItem = rec.items.get(rec.cursorUid);
+        if (curItem && curItem.stack > 0) {
+          const dropCount = button === 2 ? 1 : curItem.stack;
+          dropped = { templateId: curItem.templateId, stack: dropCount };
+          curItem.stack -= dropCount;
+          if (curItem.stack <= 0) {
+            rec.items.delete(curItem.uid);
+            rec.cursorUid = 0;
+          }
+          changed = true;
+        }
+      }
     }
 
-    if (changed) {
-      rec.version++;
-    }
-    return { changed, snapshot: serializePlayer(playerId) };
+    if (changed) rec.version++;
+
+    return {
+      changed,
+      chestChangedId,
+      dropped,
+      playerSnap: serializePlayer(playerId),
+      chestSnap: chestChangedId ? serializeChest(chestChangedId) : null,
+    };
   }
 
   function serializePlayer(playerId) {
@@ -262,27 +402,50 @@ export function createInventoryAuthority() {
     };
   }
 
+  function serializeChest(chestId) {
+    const ch = ensureChest(chestId);
+    const items = [];
+    for (const it of ch.items.values()) {
+      items.push([it.uid, it.templateId, it.x, it.y, it.stack]);
+    }
+    return {
+      cid: ch.id,
+      v: ch.version,
+      items,
+    };
+  }
+
+  function serializeAllChests() {
+    const out = [];
+    for (const cid of chests.keys()) out.push(serializeChest(cid));
+    return out;
+  }
+
   function removePlayer(playerId) {
     players.delete(playerId);
   }
 
   function clear() {
     players.clear();
+    chests.clear();
     nextUid = 1;
   }
 
   return {
     ensurePlayer,
+    ensureChest,
     grantItem,
     handleIntent,
     serializePlayer,
+    serializeChest,
+    serializeAllChests,
     removePlayer,
     clear,
   };
 }
 
 // ============================================================================
-// 2. CLIENT-SIDE DUMB MIRROR (Renders Server Truth & Emits Sequenced Intents)
+// 2. CLIENT-SIDE DUMB MIRRORS (Player Inventory + Shared 5x5 Chests)
 // ============================================================================
 
 export function createInventoryMirror() {
@@ -291,7 +454,8 @@ export function createInventoryMirror() {
   let cursorUid = 0;
   let equipment = makeEmptyEquipment();
   const grid = new Uint32Array(INV_CELL_COUNT);
-  const items = new Map(); // uid -> { uid, templateId, x, y, stack, template }
+  const items = new Map();
+  const chestMirrors = new Map(); // chestId -> { version, items: Map }
   const listeners = new Set();
 
   function notify() {
@@ -317,23 +481,35 @@ export function createInventoryMirror() {
       for (const raw of snap.items) {
         if (!Array.isArray(raw) || raw.length < 4) continue;
         const [uid, templateId, x, y, stack = 1] = raw;
-        const template = getTemplate(templateId);
+        const template = getItemTemplate(templateId);
         if (!template) continue;
         const item = { uid, templateId, x, y, stack, template };
         items.set(uid, item);
         if (x >= 0 && y >= 0) {
-          for (let dy = 0; dy < template.h; dy++) {
-            const row = (y + dy) * INV_COLS;
-            for (let dx = 0; dx < template.w; dx++) {
-              if (x + dx < INV_COLS && y + dy < INV_ROWS) {
-                grid[row + x + dx] = uid;
-              }
-            }
-          }
+          writeFootprint(grid, INV_COLS, uid, x, y, template.w, template.h);
         }
       }
     }
 
+    notify();
+    return true;
+  }
+
+  function applyChestSnapshot(snap) {
+    if (!snap || typeof snap.cid !== 'string') return false;
+    let ch = chestMirrors.get(snap.cid);
+    if (ch && typeof snap.v === 'number' && snap.v < ch.version) return false;
+    const chItems = [];
+    if (Array.isArray(snap.items)) {
+      for (const raw of snap.items) {
+        if (!Array.isArray(raw) || raw.length < 4) continue;
+        const [uid, templateId, x, y, stack = 1] = raw;
+        const template = getItemTemplate(templateId);
+        if (!template) continue;
+        chItems.push({ uid, templateId, x, y, stack, template });
+      }
+    }
+    chestMirrors.set(snap.cid, { version: snap.v || 1, items: chItems });
     notify();
     return true;
   }
@@ -344,6 +520,7 @@ export function createInventoryMirror() {
     equipment = makeEmptyEquipment();
     grid.fill(0);
     items.clear();
+    chestMirrors.clear();
     notify();
   }
 
@@ -363,6 +540,7 @@ export function createInventoryMirror() {
 
   const api = {
     applySnapshot,
+    applyChestSnapshot,
     reset,
     makeIntent,
     getVersion: () => version,
@@ -371,12 +549,8 @@ export function createInventoryMirror() {
       const uid = equipment[slotKey];
       return uid ? items.get(uid) || null : null;
     },
-    getGridItemAt: (x, y) => {
-      if (x < 0 || x >= INV_COLS || y < 0 || y >= INV_ROWS) return null;
-      const uid = grid[y * INV_COLS + x];
-      return uid ? items.get(uid) || null : null;
-    },
     getGridItems: () => Array.from(items.values()).filter((it) => it.x >= 0 && it.y >= 0),
+    getChestItems: (chestId) => chestMirrors.get(chestId)?.items || [],
     getEquippedTemplateMap,
     onChange(fn) {
       listeners.add(fn);

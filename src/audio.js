@@ -8,6 +8,8 @@ export function createSoundEngine() {
   let ctx = null;
   let masterGain = null;
   let noiseBuffer = null;
+  let chestOpenBuffer = null;
+  let chestCloseBuffer = null;
 
   function ensureContext() {
     if (!ctx) {
@@ -261,6 +263,101 @@ export function createSoundEngine() {
     playNoiseBurst({ duration: 0.045, filterType: 'highpass', freqStart: 2200 * p, freqEnd: 1400 * p, q: 1.2, gain: 0.16 * atten });
   }
 
+  function getChestBuffers(ac) {
+    if (chestOpenBuffer && chestCloseBuffer) {
+      return { open: chestOpenBuffer, close: chestCloseBuffer };
+    }
+    const sr = ac.sampleRate;
+    const dur = 0.36;
+    const len = Math.floor(sr * dur);
+    const openBuf = ac.createBuffer(1, len, sr);
+    const closeBuf = ac.createBuffer(1, len, sr);
+    const data = openBuf.getChannelData(0);
+    const rev = closeBuf.getChannelData(0);
+
+    // Procedural stick-slip creaky wooden hinge + subtle latch click
+    let phase1 = 0;
+    let phase2 = 0;
+    let phase3 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      const u = i / len;
+
+      const latch = t < 0.028
+        ? Math.sin(t * 2 * Math.PI * 195) * Math.exp(-t * 95) * 0.55
+        : 0;
+
+      const creakEnv = Math.sin(Math.PI * Math.min(1, Math.max(0, (u - 0.04) / 0.90)));
+      const slipRate = 18 + 22 * Math.sin(u * Math.PI * 1.4) + 9 * Math.sin(u * 29);
+      const slipPulse = 0.52 + 0.48 * Math.pow(Math.max(0, Math.sin(t * 2 * Math.PI * slipRate)), 2);
+
+      const f1 = 155 + u * 135 + Math.sin(u * 14) * 28;
+      const f2 = f1 * 2.04;
+      const f3 = f1 * 3.12;
+      phase1 += (2 * Math.PI * f1) / sr;
+      phase2 += (2 * Math.PI * f2) / sr;
+      phase3 += (2 * Math.PI * f3) / sr;
+
+      const woodHarm = (
+        Math.sin(phase1) * 0.46 +
+        Math.sin(phase2) * 0.30 +
+        Math.sin(phase3) * 0.16
+      );
+      const grain = (Math.random() * 2 - 1) * 0.09;
+
+      const sample = latch + (woodHarm + grain) * creakEnv * slipPulse * 0.62;
+      data[i] = Math.max(-0.95, Math.min(0.95, sample));
+    }
+
+    // Exact sample-reversed audio buffer when closing the wooden chest!
+    for (let i = 0; i < len; i++) {
+      rev[i] = data[len - 1 - i];
+    }
+
+    chestOpenBuffer = openBuf;
+    chestCloseBuffer = closeBuf;
+    return { open: openBuf, close: closeBuf };
+  }
+
+  function playChestBuffer(isClose) {
+    const ac = ensureContext();
+    if (!ac) return;
+    const bufs = getChestBuffers(ac);
+    const src = ac.createBufferSource();
+    src.buffer = isClose ? bufs.close : bufs.open;
+    src.playbackRate.value = randPitch(0.03);
+
+    const filter = ac.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = isClose ? 540 : 620;
+    filter.Q.value = 0.85;
+
+    const g = ac.createGain();
+    g.gain.value = 0.78;
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(masterGain);
+    src.start(ac.currentTime);
+  }
+
+  function playChestOpen() {
+    playChestBuffer(false);
+  }
+
+  function playChestClose() {
+    playChestBuffer(true);
+  }
+
+  /**
+   * Short crisp bubbly pop SFX when picking up an item off the ground.
+   */
+  function playItemPop() {
+    const p = randPitch(0.07);
+    playTone({ type: 'sine', freqStart: 360 * p, freqEnd: 820 * p, duration: 0.068, gain: 0.30 });
+    playTone({ type: 'triangle', freqStart: 540 * p, freqEnd: 1120 * p, duration: 0.055, gain: 0.14, delay: 0.015 });
+  }
+
   return {
     playFootstep,
     playJump,
@@ -272,5 +369,8 @@ export function createSoundEngine() {
     playHeal,
     playGrappleShoot,
     playGrappleLatch,
+    playChestOpen,
+    playChestClose,
+    playItemPop,
   };
 }

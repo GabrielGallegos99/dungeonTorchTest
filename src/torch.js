@@ -5,10 +5,11 @@ import {
   getClosedChestTexture,
   getGrappleHookTexture,
   getHealSparkTexture,
+  getItemSpriteTexture,
   getExplosionSpriteTextures,
   getChipSpriteTexture,
   applyDynamicSpriteLighting,
-} from './sprites.js?v=4';
+} from './sprites.js?v=6';
 
 /**
  * 2D DOOM-style billboarding World Torch sprite with animated flame & warm flickering PointLight.
@@ -146,6 +147,46 @@ export function createClosedChestSprite(pos) {
   }
 
   return { group, sprite, updateLighting, dispose };
+}
+
+/**
+ * 2D DOOM-style billboarding World Item Entity sprite (uses the EXACT same 2D icon sprite
+ * shown inside the Inventory & Chest UI!) with gentle hover bob & dynamic torchlight shading.
+ */
+export function createWorldItemSprite(templateId, pos) {
+  const group = new THREE.Group();
+  group.position.copy(pos);
+
+  const mat = new THREE.SpriteMaterial({
+    map: getItemSpriteTexture(templateId),
+    transparent: true,
+    alphaTest: 0.12,
+    fog: true,
+  });
+
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(0.46, 0.46, 1);
+  sprite.position.y = 0.24;
+  group.add(sprite);
+
+  const phase = Math.random() * Math.PI * 2;
+  const lightProbe = new THREE.Vector3();
+
+  function updateVisual(elapsed, lightSources) {
+    sprite.position.y = 0.24 + Math.sin(elapsed * 3.4 + phase) * 0.055;
+    lightProbe.set(group.position.x, group.position.y + 0.30, group.position.z);
+    applyDynamicSpriteLighting(mat, lightProbe, lightSources);
+    // Keep dropped ore/items slightly readable in dim corners
+    mat.color.r = Math.min(1.2, Math.max(0.24, mat.color.r + 0.08));
+    mat.color.g = Math.min(1.2, Math.max(0.24, mat.color.g + 0.08));
+    mat.color.b = Math.min(1.2, Math.max(0.24, mat.color.b + 0.08));
+  }
+
+  function dispose() {
+    mat.dispose();
+  }
+
+  return { group, sprite, updateVisual, dispose };
 }
 
 /**

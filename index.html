@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Torchlight — Barebones Co-op Cave Prototype</title>
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
   <script type="importmap">
     {
       "imports": {
@@ -52,6 +52,9 @@
 
   <!-- Dynamic Class Loadout Hotbar (populated from active CharacterSheet) -->
   <div id="hotbar" class="hidden"></div>
+
+  <!-- Bottom-Right Item Pickup Notifications -->
+  <div id="pickup-toast-stack"></div>
 
   <!-- Minimal top-left HUD once inside a cave -->
   <div id="hud" class="hidden">
@@ -102,10 +105,10 @@
     </div>
   </div>
 
-  <!-- Dark Fantasy Character Sheet + Right-Side Diablo II / PoE Inventory ([F] Toggle) -->
+  <!-- Dark Fantasy Character Sheet / Chest + Right-Side Diablo II / PoE Inventory ([F] / [E] Toggle) -->
   <div id="char-sheet-overlay" class="overlay overlay-charsheet hidden">
-    <!-- Left Portion: Dark Fantasy Archetype Portrait + Live Character Stats -->
-    <div class="char-sheet-frame">
+    <!-- Left Option A: Dark Fantasy Archetype Portrait + Live Character Stats ([F]) -->
+    <div id="char-sheet-frame" class="char-sheet-frame">
       <div class="char-portrait-col">
         <canvas id="char-portrait-canvas" width="96" height="120"></canvas>
         <div id="char-portrait-caption" class="char-portrait-caption">DWARVEN BLASTMINER</div>
@@ -144,6 +147,19 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Left Option B: Interactable Wooden Chest 5x5 Storage ([E] on Chest) -->
+    <div id="chest-frame" class="chest-frame hidden">
+      <div class="inv-panel-header">
+        <span class="inv-panel-title">WOODEN CHEST</span>
+        <button id="btn-close-chest" class="ghost-btn char-close-btn" type="button">Close [E]</button>
+      </div>
+      <div class="chest-grid-wrap">
+        <div id="chest-grid" class="chest-grid"></div>
+        <div id="chest-grid-items" class="inv-grid-items"></div>
+      </div>
+      <p class="chest-hint">LMB: Move / Stack &nbsp;•&nbsp; RMB: Split Half / Place 1 &nbsp;•&nbsp; Drop outside window to toss</p>
     </div>
 
     <!-- Far-Right Side: Page Flipper Tabs + Diablo II / PoE Style Equipment & Grid Inventory -->
@@ -294,6 +310,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=5"></script>
+  <script type="module" src="./src/main.js?v=6"></script>
 </body>
 </html>
