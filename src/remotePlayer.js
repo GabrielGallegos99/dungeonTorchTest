@@ -5,7 +5,7 @@ import {
   computeSpriteFacing4,
 } from './sprites.js';
 import { classIdFromNetCode, getClassDef } from './classes.js';
-import { createGrappleVisual } from './torch.js?v=2';
+import { createGrappleVisual } from './torch.js?v=3';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -55,10 +55,11 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   healLight.visible = false;
   root.add(healLight);
 
-  // Optional remote Grappling Hook visual (2D claw sprite + rope)
+  // Optional remote Grappling Hook visual (2D claw sprite + 3D braided rope)
   const grappleVis = scene ? createGrappleVisual(scene) : null;
   let remoteGrappleActive = false;
-  const remoteGrappleAnchor = new THREE.Vector3();
+  const remoteGrapplePos = new THREE.Vector3();
+  const remoteGrappleTarget = new THREE.Vector3();
   const handPosTmp = new THREE.Vector3();
 
   const targetPos = new THREE.Vector3();
@@ -102,7 +103,15 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
     setHeldItem(isDead ? 'n' : (state.it || 't'));
     if (isDead) {
       remoteGrappleActive = false;
-      grappleVis?.setEndpoints(root.position, remoteGrappleAnchor, false);
+      grappleVis?.setEndpoints(root.position, remoteGrapplePos, false);
+    } else if (Array.isArray(state.ga) && state.ga.length === 3) {
+      const wasActive = remoteGrappleActive;
+      remoteGrappleActive = true;
+      remoteGrappleTarget.set(state.ga[0], state.ga[1], state.ga[2]);
+      if (!wasActive) remoteGrapplePos.copy(remoteGrappleTarget);
+    } else if (state.ga === undefined && remoteGrappleActive) {
+      remoteGrappleActive = false;
+      grappleVis?.setEndpoints(root.position, remoteGrapplePos, false);
     }
 
     if (!hasInitialState) {
@@ -114,11 +123,13 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   }
 
   function setGrappleRemote(active, ax = 0, ay = 0, az = 0) {
+    const wasActive = remoteGrappleActive;
     remoteGrappleActive = Boolean(active);
     if (remoteGrappleActive) {
-      remoteGrappleAnchor.set(ax, ay, az);
+      remoteGrappleTarget.set(ax, ay, az);
+      if (!wasActive) remoteGrapplePos.copy(remoteGrappleTarget);
     } else {
-      grappleVis?.setEndpoints(root.position, remoteGrappleAnchor, false);
+      grappleVis?.setEndpoints(root.position, remoteGrapplePos, false);
     }
   }
 
@@ -130,7 +141,7 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
     root.visible = false;
     hasInitialState = false;
     remoteGrappleActive = false;
-    grappleVis?.setEndpoints(root.position, remoteGrappleAnchor, false);
+    grappleVis?.setEndpoints(root.position, remoteGrapplePos, false);
   }
 
   function update(dt, elapsed, cameraPos = null) {
@@ -182,10 +193,11 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
 
     if (grappleVis) {
       if (remoteGrappleActive && !isDead) {
+        remoteGrapplePos.lerp(remoteGrappleTarget, 1 - Math.exp(-22 * dt));
         handPosTmp.set(root.position.x, root.position.y + classDef.body.eyeHeight * 0.72, root.position.z);
-        grappleVis.setEndpoints(handPosTmp, remoteGrappleAnchor, true);
+        grappleVis.setEndpoints(handPosTmp, remoteGrapplePos, true);
       } else {
-        grappleVis.setEndpoints(root.position, remoteGrappleAnchor, false);
+        grappleVis.setEndpoints(root.position, remoteGrapplePos, false);
       }
     }
   }

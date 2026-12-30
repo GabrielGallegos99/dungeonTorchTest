@@ -294,6 +294,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
         grapple.flyDist = 0;
         actionCooldown = 0.14;
         callbacks.onGrappleShoot?.();
+        callbacks.onGrappleStateChange?.(true, grapple.hookPos, false);
       }
       return;
     }
@@ -493,7 +494,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
             grounded = false;
           }
           callbacks.onGrappleLatch?.(grapple.anchor);
-          callbacks.onGrappleStateChange?.(true, grapple.anchor);
+          callbacks.onGrappleStateChange?.(true, grapple.anchor, true);
         } else {
           grapple.hookPos.addScaledVector(grapple.hookVel, dt);
           grapple.flyDist += stepDist;
@@ -772,7 +773,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   function getNetworkState() {
     const active = getActiveItem();
     const itemCode = ITEM_META[active]?.netCode || 'n';
-    return {
+    const state = {
       x: Math.round(position.x * 1000) / 1000,
       y: Math.round(position.y * 1000) / 1000,
       z: Math.round(position.z * 1000) / 1000,
@@ -783,6 +784,15 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       cls: characterSheet.getClassDef().netCode,
       dead: dead ? 1 : 0,
     };
+    // Continuously sync active grapple hook world pos (flying OR latched!) so all players see rope & claw!
+    if (!dead && grapple.phase !== 'idle') {
+      state.ga = [
+        Math.round(grapple.hookPos.x * 100) / 100,
+        Math.round(grapple.hookPos.y * 100) / 100,
+        Math.round(grapple.hookPos.z * 100) / 100,
+      ];
+    }
+    return state;
   }
 
   syncHeldVisuals();

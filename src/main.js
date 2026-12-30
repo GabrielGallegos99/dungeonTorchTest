@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
-import { createLocalPlayer } from './player.js';
-import { createRemotePlayer } from './remotePlayer.js';
-import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=2';
-import { createViewmodelOverlay, renderClassPortrait } from './sprites.js';
+import { createLocalPlayer } from './player.js?v=3';
+import { createRemotePlayer } from './remotePlayer.js?v=3';
+import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=3';
+import { createViewmodelOverlay, renderClassPortrait } from './sprites.js?v=3';
 import { createEnemyManager } from './enemies.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
 import { createSoundEngine } from './audio.js';
@@ -452,12 +452,7 @@ function updateHealthUI(hp, maxHp, delta, cause) {
       damageFlash.classList.remove('active');
     }, 180);
   } else if (delta > 0 && cause === 'Healing Touch') {
-    sound.playHeal(0);
-    healFlash.classList.add('active');
-    clearTimeout(healFlashTimer);
-    healFlashTimer = setTimeout(() => {
-      healFlash.classList.remove('active');
-    }, 260);
+    triggerHealFlash();
   }
 }
 
@@ -668,8 +663,17 @@ function findNearestDroppedTorch() {
   return best;
 }
 
+function triggerHealFlash() {
+  healFlash.classList.add('active');
+  clearTimeout(healFlashTimer);
+  healFlashTimer = setTimeout(() => {
+    healFlash.classList.remove('active');
+  }, 260);
+}
+
 /**
- * Short-range raycast from Paladin's camera to find the closest alive ally player capsule.
+ * Reliable short-range 3D ray-to-capsule closest-point check for Paladin's Healing Touch.
+ * Generously matches any visible part of a teammate's sprite (including half-size Dwarves!).
  */
 function raycastAllyPlayer(origin, dir, maxRange) {
   let bestPeerId = null;
@@ -680,23 +684,34 @@ function raycastAllyPlayer(origin, dir, maxRange) {
     const info = rp.getTargetInfo();
     if (!info || info.dead) continue;
 
-    // Test closest point along aim ray to ally's vertical body segment (generous +0.28m radius)
-    const hitR = (info.radius || 0.38) + 0.28;
-    const midY = info.y + (info.height || 1.68) * 0.52;
-    const ox = info.x - origin.x;
-    const oy = midY - origin.y;
-    const oz = info.z - origin.z;
-    const proj = ox * dir.x + oy * dir.y + oz * dir.z;
-    if (proj < 0.2 || proj > bestT) continue;
+    const h = info.height || 1.68;
+    const hitR = (info.radius || 0.38) + 0.58;
+    const yMin = info.y - 0.15;
+    const yMax = info.y + h + 0.28;
 
-    const px = origin.x + dir.x * proj;
-    const py = origin.y + dir.y * proj;
-    const pz = origin.z + dir.z * proj;
+    // Sample 3 vertical points along ally's body (feet, chest, head) and pick closest ray approach
+    let closestT = Infinity;
+    let closestDist = Infinity;
+    for (let s = 0; s < 3; s++) {
+      const sy = yMin + ((yMax - yMin) * (s + 0.5)) / 3;
+      const ox = info.x - origin.x;
+      const oy = sy - origin.y;
+      const oz = info.z - origin.z;
+      const t = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (t < 0.1 || t > bestT) continue;
+      const px = origin.x + dir.x * t;
+      const py = origin.y + dir.y * t;
+      const pz = origin.z + dir.z * t;
+      const clampedY = Math.max(yMin, Math.min(yMax, py));
+      const d = Math.hypot(px - info.x, py - clampedY, pz - info.z);
+      if (d < closestDist) {
+        closestDist = d;
+        closestT = t;
+      }
+    }
 
-    const clampedY = Math.max(info.y, Math.min(info.y + (info.height || 1.68), py));
-    const distToSeg = Math.hypot(px - info.x, py - clampedY, pz - info.z);
-    if (distToSeg <= hitR) {
-      bestT = proj;
+    if (closestDist <= hitR && closestT < bestT) {
+      bestT = closestT;
       bestPeerId = peerId;
       bestInfo = info;
     }
@@ -803,7 +818,13 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
   onHealCast(origin, dir) {
     viewmodelOverlay.triggerHealCast();
     sound.playHeal(0);
-    const ally = raycastAllyPlayer(origin, dir, characterSheet.stats.healRange);
+    const range = characterSheet.stats.healRange;
+    const ally = raycastAllyPlayer(origin, dir, range);
+    const castLen = ally ? Math.min(range, ally.dist) : Math.min(3.8, range * 0.65);
+
+    // ALWAYS emit golden holy cast particles along the Healing Touch ray!
+    activeEffects.push(createHealCastEffect(scene, origin, dir, castLen));
+
     if (ally) {
       const amt = Math.round(characterSheet.stats.healAmount);
       activeEffects.push(createHealEffect(scene, ally.info.x, ally.info.y, ally.info.z));
@@ -811,12 +832,20 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
         kind: 'heal_player',
         targetId: ally.peerId,
         amt,
+        ox: round3(origin.x), oy: round3(origin.y), oz: round3(origin.z),
+        dx: round3(dir.x), dy: round3(dir.y), dz: round3(dir.z),
+        len: round3(castLen),
         x: round3(ally.info.x),
         y: round3(ally.info.y),
         z: round3(ally.info.z),
       });
     } else {
-      net?.sendEvent({ kind: 'pick_swing' });
+      net?.sendEvent({
+        kind: 'heal_cast',
+        ox: round3(origin.x), oy: round3(origin.y), oz: round3(origin.z),
+        dx: round3(dir.x), dy: round3(dir.y), dz: round3(dir.z),
+        len: round3(castLen),
+      });
     }
   },
   onGrappleShoot() {
@@ -825,10 +854,11 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
   onGrappleLatch(anchor) {
     sound.playGrappleLatch(0);
   },
-  onGrappleStateChange(active, anchor) {
+  onGrappleStateChange(active, anchor, latched = false) {
     net?.sendEvent({
       kind: 'grapple_state',
       a: active ? 1 : 0,
+      l: latched ? 1 : 0,
       x: round3(anchor.x),
       y: round3(anchor.y),
       z: round3(anchor.z),
@@ -983,10 +1013,32 @@ function handleGameEvent(evt, senderId) {
     applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
+  } else if (evt.kind === 'heal_cast') {
+    remotePlayers.get(senderId)?.triggerSwing();
+    if (evt.ox !== undefined && evt.dx !== undefined) {
+      activeEffects.push(createHealCastEffect(
+        scene,
+        new THREE.Vector3(evt.ox, evt.oy, evt.oz),
+        new THREE.Vector3(evt.dx, evt.dy, evt.dz),
+        evt.len || 3.4
+      ));
+      const d = Math.hypot(localPlayer.position.x - evt.ox, localPlayer.position.y - evt.oy, localPlayer.position.z - evt.oz);
+      sound.playHeal(d);
+    }
   } else if (evt.kind === 'heal_player') {
     remotePlayers.get(senderId)?.triggerSwing();
+    if (evt.ox !== undefined && evt.dx !== undefined) {
+      activeEffects.push(createHealCastEffect(
+        scene,
+        new THREE.Vector3(evt.ox, evt.oy, evt.oz),
+        new THREE.Vector3(evt.dx, evt.dy, evt.dz),
+        evt.len || 3.8
+      ));
+    }
     if (net && evt.targetId === net.selfId) {
       localPlayer.heal(evt.amt || 18);
+      sound.playHeal(0);
+      triggerHealFlash();
       activeEffects.push(createHealEffect(scene, localPlayer.position.x, localPlayer.position.y, localPlayer.position.z));
     } else if (evt.x !== undefined) {
       activeEffects.push(createHealEffect(scene, evt.x, evt.y, evt.z));
@@ -997,7 +1049,8 @@ function handleGameEvent(evt, senderId) {
     remotePlayers.get(senderId)?.setGrappleRemote(Boolean(evt.a), evt.x, evt.y, evt.z);
     if (evt.a && evt.x !== undefined) {
       const d = Math.hypot(localPlayer.position.x - evt.x, localPlayer.position.y - evt.y, localPlayer.position.z - evt.z);
-      sound.playGrappleLatch(d);
+      if (evt.l) sound.playGrappleLatch(d);
+      else sound.playGrappleShoot(d);
     }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
@@ -1506,6 +1559,7 @@ function animate() {
     }
 
     const activeItem = localPlayer.getActiveItem();
+    let aimedAlly = null;
     if (localPlayer.isLocked() && activeItem === 'pickaxe') {
       const { origin, dir } = localPlayer.getAimRay();
       const target = activeCave.raycastMineCone(origin, dir, characterSheet.stats.mineReach);
@@ -1514,8 +1568,8 @@ function animate() {
       updateMineHighlight(target);
     } else if (localPlayer.isLocked() && activeItem === 'heal') {
       const { origin, dir } = localPlayer.getAimRay();
-      const ally = raycastAllyPlayer(origin, dir, characterSheet.stats.healRange);
-      crosshair.classList.toggle('can-heal', Boolean(ally));
+      aimedAlly = raycastAllyPlayer(origin, dir, characterSheet.stats.healRange);
+      crosshair.classList.toggle('can-heal', Boolean(aimedAlly));
       crosshair.classList.remove('can-mine', 'can-grapple');
       clearMineHighlight();
     } else if (localPlayer.isLocked() && activeItem === 'grapple') {
@@ -1540,6 +1594,10 @@ function animate() {
     }
 
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
+      pickupPrompt.textContent = '[E] Pick up Torch';
+      pickupPrompt.classList.remove('hidden');
+    } else if (localPlayer.isLocked() && aimedAlly) {
+      pickupPrompt.textContent = '[LMB] Heal Ally';
       pickupPrompt.classList.remove('hidden');
     } else {
       pickupPrompt.classList.add('hidden');

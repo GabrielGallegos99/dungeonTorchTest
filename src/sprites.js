@@ -268,35 +268,14 @@ export function createViewmodelOverlay(canvasEl) {
   canvasEl.height = 125;
   ctx.imageSmoothingEnabled = false;
 
+  // All 5 first-person item overlays built in one unified crisp 200x125 retro pixel-art style!
   const anims = {
-    torch: null,
-    staff: null,
-    pickaxe: null,
+    torch: buildTorchOverlayFrames(),
+    staff: buildFireballOverlayFrames(),
+    pickaxe: buildPickaxeOverlayFrames(),
     heal: buildHealingTouchOverlayFrames(),
     grapple: buildGrappleHookOverlayFrames(),
   };
-
-  // Load the 3 user Aseprite GIFs directly from sprites/Aesprite Examples/
-  const urls = {
-    torch: './sprites/Aesprite%20Examples/Torch%20Holding%20example.gif',
-    staff: './sprites/Aesprite%20Examples/fireballexample.gif',
-    pickaxe: './sprites/Aesprite%20Examples/PickaxeExample.gif',
-  };
-
-  for (const [key, url] of Object.entries(urls)) {
-    loadGifAnimation(url)
-      .then((gif) => {
-        anims[key] = gif;
-        if (gif.width && gif.height) {
-          canvasEl.width = gif.width;
-          canvasEl.height = gif.height;
-          ctx.imageSmoothingEnabled = false;
-        }
-      })
-      .catch((err) => {
-        console.warn(`[Sprites] Could not load ${key} GIF:`, err);
-      });
-  }
 
   // Per-item animation state
   let torchTimer = 0;
@@ -494,6 +473,298 @@ export function createViewmodelOverlay(canvasEl) {
 }
 
 /**
+ * Procedural 200x125 4-frame Torch overlay in the unified crisp retro pixel-art style.
+ * Sturdy wooden handle, riveted iron collar, gloved hand, and lively multi-tone flickering flame.
+ */
+function buildTorchOverlayFrames() {
+  const frames = [];
+  const delays = [0.10, 0.10, 0.10, 0.10];
+
+  const drawPoly = (ctx, pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  for (let f = 0; f < 4; f++) {
+    const c = makePixelCanvas(200, 125, (ctx) => {
+      const tx = 158;
+      const ty = 56;
+
+      // Wooden torch handle (extending below hand)
+      drawPoly(ctx, [[tx - 5, ty], [tx + 6, ty], [tx + 4, ty + 54], [tx - 4, ty + 54]], '#2b160b');
+      drawPoly(ctx, [[tx - 4, ty + 1], [tx + 4, ty + 1], [tx + 3, ty + 52], [tx - 3, ty + 52]], '#7a4424');
+      pxRect(ctx, tx - 3, ty + 2, 2, 48, '#9e5d34');
+      pxRect(ctx, tx + 2, ty + 2, 2, 48, '#572d16');
+
+      // Riveted dark-iron torch sconce collar
+      pxRect(ctx, tx - 8, ty - 6, 17, 10, '#1a1c24');
+      pxRect(ctx, tx - 7, ty - 5, 15, 8, '#464b59');
+      pxRect(ctx, tx - 6, ty - 5, 4, 8, '#6e768a');
+      pxRect(ctx, tx - 5, ty - 2, 2, 2, '#9fa8bd');
+      pxRect(ctx, tx + 4, ty - 2, 2, 2, '#9fa8bd');
+      // Glowing ember coals inside sconce cup
+      pxRect(ctx, tx - 6, ty - 8, 13, 3, '#b8291d');
+      pxRect(ctx, tx - 4, ty - 9, 9, 2, '#f58426');
+
+      // Animated 4-frame flickering multi-tone pixel flame
+      const sway = f === 1 ? -3 : f === 3 ? 3 : 0;
+      const tipY = f === 0 ? 11 : f === 2 ? 7 : 9;
+
+      // Outer crimson tongues
+      drawPoly(ctx, [
+        [tx - 10, ty - 7],
+        [tx - 13 + sway * 0.4, ty - 22],
+        [tx - 5 + sway * 0.7, ty - 34],
+        [tx + sway, tipY],
+        [tx + 8 + sway * 0.6, ty - 32],
+        [tx + 14 + sway * 0.3, ty - 19],
+        [tx + 10, ty - 7],
+      ], '#ba2620');
+
+      // Side flame licks alternating per frame
+      if (f % 2 === 0) {
+        drawPoly(ctx, [[tx - 12, ty - 16], [tx - 18, ty - 28], [tx - 8, ty - 24]], '#cf3224');
+        drawPoly(ctx, [[tx + 11, ty - 14], [tx + 17, ty - 25], [tx + 8, ty - 22]], '#cf3224');
+      } else {
+        drawPoly(ctx, [[tx - 10, ty - 22], [tx - 16, ty - 35], [tx - 5, ty - 28]], '#cf3224');
+        drawPoly(ctx, [[tx + 10, ty - 20], [tx + 16, ty - 34], [tx + 6, ty - 27]], '#cf3224');
+      }
+
+      // Mid vibrant orange flame body
+      drawPoly(ctx, [
+        [tx - 7, ty - 8],
+        [tx - 9 + sway * 0.4, ty - 20],
+        [tx + sway * 0.8, tipY + 9],
+        [tx + 9 + sway * 0.4, ty - 19],
+        [tx + 7, ty - 8],
+      ], '#f27c21');
+
+      // Bright yellow-white hot core
+      drawPoly(ctx, [
+        [tx - 4, ty - 9],
+        [tx - 5 + sway * 0.25, ty - 17],
+        [tx + sway * 0.4, ty - 25],
+        [tx + 5 + sway * 0.25, ty - 16],
+        [tx + 4, ty - 9],
+      ], '#ffe45c');
+      pxRect(ctx, tx - 2, ty - 15, 5, 6, '#fff8c9');
+
+      // Floating animated hot sparks above the flame
+      const sp1X = tx - 6 + ((f * 5) % 13);
+      const sp1Y = 6 + ((3 - f) * 3);
+      const sp2X = tx + 8 - ((f * 4) % 14);
+      const sp2Y = 3 + ((f * 3) % 9);
+      pxRect(ctx, sp1X, sp1Y, 2, 2, '#ffcf56');
+      pxRect(ctx, sp2X, sp2Y, 2, 2, '#ff9436');
+
+      // Forearm & warm leather cuff + hand gripping the torch handle
+      drawPoly(ctx, [[tx + 2, 92], [tx + 20, 92], [tx + 28, 125], [tx + 6, 125]], '#523420');
+      drawPoly(ctx, [[tx + 1, 90], [tx + 19, 89], [tx + 21, 96], [tx + 3, 97]], '#7a4f30');
+      drawPoly(ctx, [[tx - 8, 76], [tx + 12, 74], [tx + 17, 94], [tx - 4, 95]], '#d6a472');
+      // Wrapped fingers gripping shaft
+      pxRect(ctx, tx - 7, 77, 15, 3, '#ebb986');
+      pxRect(ctx, tx - 7, 82, 14, 2, '#b37f50');
+      pxRect(ctx, tx - 6, 86, 14, 2, '#b37f50');
+      pxRect(ctx, tx - 5, 90, 12, 2, '#b37f50');
+    });
+    frames.push(c);
+  }
+
+  return { width: 200, height: 125, frames, delays };
+}
+
+/**
+ * Procedural 200x125 6-frame Fireball Cast overlay in the same crisp style as Healing Touch.
+ * Two Wizard hands in starry indigo-purple & gold sleeves conjuring & unleashing a blazing fireball!
+ */
+function buildFireballOverlayFrames() {
+  const frames = [];
+  const delays = [0.085, 0.085, 0.085, 0.085, 0.085, 0.085];
+
+  const drawPoly = (ctx, pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawWizardHand = (ctx, side, spread, open) => {
+    const cx = 100 + side * (22 + spread);
+    const arm = (x, y) => [100 + side * (x + spread), y];
+
+    // Indigo-purple Wizard robe sleeve + golden arcane trim cuff
+    drawPoly(ctx, [arm(10, 125), arm(40, 125), arm(35, 102), arm(14, 104)], '#3b337a');
+    drawPoly(ctx, [arm(14, 125), arm(24, 125), arm(22, 104), arm(14, 104)], '#5a50ad');
+    drawPoly(ctx, [arm(14, 104), arm(35, 102), arm(33, 97), arm(15, 99)], '#e0b341');
+
+    if (!open) {
+      // Cupped conjuring hands (frames 0..3)
+      drawPoly(ctx, [arm(11, 103), arm(29, 101), arm(27, 84), arm(10, 86), arm(5, 94)], '#d8a97c');
+      drawPoly(ctx, [arm(11, 86), arm(24, 83), arm(18, 79), arm(8, 83)], '#bf8f63');
+      pxRect(ctx, cx - 2, 87, 5, 2, '#edc49c');
+    } else {
+      // Splayed casting hands thrusting forward (frames 4..5)
+      drawPoly(ctx, [arm(10, 104), arm(30, 104), arm(32, 86), arm(14, 88)], '#d8a97c');
+      drawPoly(ctx, [arm(12, 88), arm(15, 70), arm(18, 71), arm(17, 88)], '#d8a97c');
+      drawPoly(ctx, [arm(19, 87), arm(23, 68), arm(26, 70), arm(24, 87)], '#d8a97c');
+      drawPoly(ctx, [arm(26, 88), arm(32, 74), arm(35, 76), arm(30, 89)], '#bf8f63');
+      pxRect(ctx, cx, 100, 4, 2, '#ffcf8a');
+    }
+  };
+
+  for (let f = 0; f < 6; f++) {
+    const c = makePixelCanvas(200, 125, (ctx) => {
+      const open = f >= 4;
+      const spread = f === 0 ? 0 : f === 1 ? 1 : f === 2 ? 2 : f === 3 ? 4 : f === 4 ? 11 : 17;
+      drawWizardHand(ctx, -1, spread, open);
+      drawWizardHand(ctx, 1, spread, open);
+
+      const gx = 100;
+      const gy = f >= 4 ? 83 : 91;
+
+      if (f === 0) {
+        // Idle tiny crackling ember spark between cupped wizard hands
+        pxRect(ctx, gx - 1, gy - 1, 2, 2, '#ff9d3b');
+      } else if (f >= 1 && f <= 3) {
+        // Swelling fiery orb conjuring between hands
+        const r = f * 3.4;
+        for (let y = Math.floor(gy - r - 3); y <= Math.ceil(gy + r + 3); y++) {
+          for (let x = Math.floor(gx - r - 3); x <= Math.ceil(gx + r + 3); x++) {
+            const dx = x - gx;
+            const dy = y - gy;
+            const d = Math.hypot(dx, dy);
+            const wob = Math.sin(Math.atan2(dy, dx) * 5 + f * 1.7) * 1.4;
+            if (d <= r + 1.6 + wob) {
+              ctx.fillStyle = d <= r * 0.38 ? '#fff8c7' : d <= r * 0.72 ? '#ffbe38' : d <= r * 1.0 ? '#f0621a' : '#a81e18';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+      } else if (f === 4) {
+        // Explosive fireball release burst!
+        for (let y = gy - 17; y <= gy + 17; y++) {
+          for (let x = gx - 17; x <= gx + 17; x++) {
+            const dx = x - gx;
+            const dy = y - gy;
+            const d = Math.hypot(dx, dy);
+            const wob = Math.sin(Math.atan2(dy, dx) * 6) * 2.2;
+            if (d <= 12.5 + wob) {
+              ctx.fillStyle = d <= 4.2 ? '#fffad1' : d <= 7.8 ? '#ffcf45' : d <= 11 ? '#f2651b' : '#a61b17';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+        // Flying hot ember sparks
+        const sparks = [[82, 74], [116, 72], [86, 94], [114, 92], [100, 64]];
+        for (const [sx, sy] of sparks) pxRect(ctx, sx, sy, 3, 3, '#ffaa36');
+      } else {
+        // Residual cooling cinders drifting from splayed hands
+        const pts = [[88, 78], [112, 75], [96, 68], [105, 86], [93, 91], [102, 75]];
+        for (const [sx, sy] of pts) pxRect(ctx, sx, sy, 2, 2, '#ff8f2e');
+      }
+    });
+    frames.push(c);
+  }
+
+  return { width: 200, height: 125, frames, delays };
+}
+
+/**
+ * Procedural 200x125 5-frame Pickaxe Swing overlay in the same crisp style as Grappling Hook.
+ * Right hand in rugged brown & brass Dwarven Blastminer cuff wielding a forged-steel mining pickaxe!
+ *   0: Idle upright   1: Wind-up   2: Peak cock-back   3: Powerful diagonal strike   4: Follow-through
+ */
+function buildPickaxeOverlayFrames() {
+  const frames = [];
+  const delays = [0.065, 0.065, 0.065, 0.065, 0.065];
+
+  const drawPoly = (ctx, pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // Pose table: [handX, handY, angleRad]
+  const poses = [
+    [156, 88, -0.22], // 0: Idle held steady at bottom-right
+    [164, 84,  0.22], // 1: Wind-up right
+    [170, 82,  0.52], // 2: Peak cock-back
+    [138, 80, -0.92], // 3: Full strike sweeping forward-left!
+    [146, 94, -0.62], // 4: Follow-through recovery
+  ];
+
+  for (let f = 0; f < 5; f++) {
+    const [hx, hy, ang] = poses[f];
+    const c = makePixelCanvas(200, 125, (ctx) => {
+      // Draw rotated forged-steel pickaxe around hand grip (hx, hy)
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.rotate(ang);
+
+      // Sturdy oak pickaxe shaft
+      drawPoly(ctx, [[-4, 24], [4, 24], [3, -44], [-3, -44]], '#2b160b');
+      drawPoly(ctx, [[-3, 22], [3, 22], [2, -42], [-2, -42]], '#7a4626');
+      pxRect(ctx, -2, -40, 2, 60, '#9c5f36');
+
+      // Iron collar hub at head
+      pxRect(ctx, -6, -46, 12, 10, '#1a1d24');
+      pxRect(ctx, -5, -45, 10, 8, '#5a6270');
+      pxRect(ctx, -4, -44, 4, 6, '#8791a3');
+      pxRect(ctx, -2, -42, 4, 3, '#d9a432'); // Dwarven brass rivet band
+
+      // Curved double-pointed forged-steel pickaxe blades!
+      // Front-left main mining spike (long & sharp!)
+      drawPoly(ctx, [
+        [-5, -44], [-22, -42], [-38, -32], [-44, -22],
+        [-34, -24], [-20, -33], [-5, -36],
+      ], '#181b22');
+      drawPoly(ctx, [
+        [-5, -43], [-21, -41], [-36, -32], [-41, -24],
+        [-33, -26], [-20, -34], [-5, -37],
+      ], '#8c96a8');
+      // Sharp bright metallic bevel highlight on top curve
+      drawPoly(ctx, [[-6, -43], [-21, -41], [-36, -32], [-30, -32], [-18, -38], [-6, -40]], '#d2dceb');
+
+      // Back-right chisel spike
+      drawPoly(ctx, [
+        [5, -44], [20, -40], [32, -30], [26, -26], [16, -33], [5, -36],
+      ], '#181b22');
+      drawPoly(ctx, [
+        [5, -43], [19, -39], [29, -30], [25, -28], [16, -34], [5, -37],
+      ], '#737c8c');
+
+      // Crisp metallic glint flash on strike frame!
+      if (f === 3) {
+        pxRect(ctx, -44, -26, 8, 2, '#fff5cc');
+        pxRect(ctx, -41, -29, 2, 8, '#fff5cc');
+      }
+
+      ctx.restore();
+
+      // Forearm & brown-and-brass Dwarven Blastminer cuff extending off bottom-right
+      drawPoly(ctx, [[hx - 1, hy + 10], [hx + 17, hy + 8], [hx + 27, 125], [hx + 5, 125]], '#5e361c');
+      drawPoly(ctx, [[hx, hy + 9], [hx + 17, hy + 7], [hx + 18, hy + 13], [hx + 1, hy + 15]], '#d9a432');
+      // Gripping hand / fist over shaft
+      drawPoly(ctx, [[hx - 10, hy - 4], [hx + 10, hy - 6], [hx + 14, hy + 12], [hx - 6, hy + 14]], '#d6a472');
+      pxRect(ctx, hx - 8, hy - 2, 14, 3, '#e8bc8e');
+      pxRect(ctx, hx - 7, hy + 3, 12, 2, '#b38052');
+    });
+    frames.push(c);
+  }
+
+  return { width: 200, height: 125, frames, delays };
+}
+
+/**
  * Procedural 200x125 6-frame Healing Touch overlay matching fireballexample.gif composition.
  * Two silver-and-gold paladin gauntleted hands at bottom-center conjuring radiant golden light.
  */
@@ -597,9 +868,9 @@ function buildHealingTouchOverlayFrames() {
 }
 
 /**
- * Procedural 200x125 5-frame Grappling Hook overlay matching PickaxeExample.gif composition.
- * Right hand in forest-green & leather hunter cuff gripping a 3-prong iron grappling claw & rope.
- *   0: Idle held claw   1: Wind-up   2: Fire launch   3: Latched holding taut rope   4: Recoil
+ * Procedural 200x125 5-frame Grappling Hook overlay (NO 2D rope drawn in sprite—world 3D rope handles it!).
+ * Right hand in forest-green & leather hunter cuff gripping a 3-prong iron grappling claw.
+ *   0: Idle held claw   1: Wind-up   2: Fire release   3: Latched clenched grip   4: Recoil
  */
 function buildGrappleHookOverlayFrames() {
   const frames = [];
@@ -619,51 +890,36 @@ function buildGrappleHookOverlayFrames() {
       const hx = f === 0 ? 156 : f === 1 ? 166 : f === 2 ? 148 : f === 3 ? 146 : 162;
       const hy = f === 0 ? 86 : f === 1 ? 92 : f === 2 ? 80 : f === 3 ? 88 : 94;
 
-      // If firing or latched, draw taut hemp rope stretching from hand up toward center aim!
-      if (f === 2 || f === 3) {
-        const endX = f === 2 ? 114 : 102;
-        const endY = f === 2 ? 54 : 44;
-        const steps = 42;
-        for (let s = 0; s <= steps; s++) {
-          const t = s / steps;
-          const rx = Math.round(hx + (endX - hx) * t);
-          const ry = Math.round(hy - 4 + (endY - (hy - 4)) * t);
-          pxRect(ctx, rx - 1, ry - 1, 3, 3, '#52341b');
-          pxRect(ctx, rx, ry, 2, 2, s % 3 === 0 ? '#a87a48' : '#855b30');
-        }
-      }
-
-      // Draw iron 3-prong grappling hook claw when idle, winding up, or recoiling
+      // Draw iron 3-prong grappling hook claw ONLY when held (idle, wind-up, or recoil).
+      // While firing/latched (frames 2 & 3), the real 2D world hook & 3D world rope render cleanly!
       if (f === 0 || f === 1 || f === 4) {
         const ox = hx - 4;
         const oy = hy - 22;
-        // Shaft + brass ring collar
         drawPoly(ctx, [[ox - 2, oy + 26], [ox + 4, oy + 26], [ox + 2, oy - 4], [ox - 4, oy - 4]], '#6a7280');
         pxRect(ctx, ox - 4, oy + 2, 8, 4, '#d9a432');
-        // Left curved prong
         drawPoly(ctx, [[ox - 3, oy - 2], [ox - 20, oy - 8], [ox - 26, oy + 4], [ox - 19, oy + 2], [ox - 14, oy - 2], [ox - 3, oy + 3]], '#8c96a8');
         drawPoly(ctx, [[ox - 20, oy - 8], [ox - 26, oy + 4], [ox - 22, oy + 3]], '#cfd8e6');
-        // Right curved prong
         drawPoly(ctx, [[ox + 3, oy - 2], [ox + 18, oy - 10], [ox + 24, oy + 2], [ox + 18, oy + 1], [ox + 13, oy - 4], [ox + 3, oy + 3]], '#768091');
-        // Center top spike
         drawPoly(ctx, [[ox - 3, oy - 4], [ox - 1, oy - 20], [ox + 3, oy - 4]], '#a8b2c4');
-        // Coiled rope loops hanging beside wrist
+        // Coiled spare rope loops hanging beside wrist when un-fired
         pxRect(ctx, hx + 6, hy + 4, 8, 3, '#8c6238');
         pxRect(ctx, hx + 7, hy + 8, 8, 3, '#734d28');
       } else if (f === 2) {
-        // Launched claw flying forward along the rope!
-        const cx = 112, cy = 52;
-        drawPoly(ctx, [[cx - 10, cy + 2], [cx, cy - 8], [cx + 8, cy + 4], [cx, cy + 1]], '#b6c0d4');
-        pxRect(ctx, cx - 2, cy - 2, 4, 4, '#e0b341');
+        // Subtle brass launch spark burst at fist when releasing claw
+        pxRect(ctx, hx - 12, hy - 12, 4, 4, '#ffe885');
+        pxRect(ctx, hx - 6, hy - 16, 3, 3, '#f5b842');
       }
 
       // Forearm & forest-green/gold Royal Hunter cuff extending off bottom-right
       drawPoly(ctx, [[hx - 2, hy + 12], [hx + 16, hy + 10], [hx + 26, 125], [hx + 4, 125]], '#2d5c3b');
       drawPoly(ctx, [[hx - 1, hy + 11], [hx + 16, hy + 9], [hx + 17, hy + 15], [hx, hy + 17]], '#c99c38');
-      // Gripping hand / fist
+      // Gripping hand / fist (bracing tightly when latched in frame 3)
       drawPoly(ctx, [[hx - 10, hy - 4], [hx + 10, hy - 6], [hx + 14, hy + 12], [hx - 6, hy + 14]], '#d6a472');
       pxRect(ctx, hx - 8, hy - 2, 14, 3, '#e8bc8e');
       pxRect(ctx, hx - 7, hy + 3, 12, 2, '#b38052');
+      if (f === 3) {
+        pxRect(ctx, hx - 6, hy + 7, 11, 2, '#9e6b40');
+      }
     });
     frames.push(c);
   }

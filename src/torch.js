@@ -343,7 +343,8 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
 }
 
 /**
- * 2D billboard Grappling Hook claw sprite + taut 3D rope line connecting player hand to hook anchor.
+ * 2D billboard Grappling Hook claw sprite + visible 3D braided rope cylinder
+ * connecting player hand to the flying or latched hook anchor (visible to ALL players!).
  */
 export function createGrappleVisual(scene) {
   const group = new THREE.Group();
@@ -356,38 +357,53 @@ export function createGrappleVisual(scene) {
     fog: true,
   });
   const hookSprite = new THREE.Sprite(hookMat);
-  hookSprite.scale.set(0.46, 0.46, 1);
+  hookSprite.scale.set(0.62, 0.62, 1);
   group.add(hookSprite);
 
-  const ropePos = new Float32Array(6);
-  const ropeGeo = new THREE.BufferGeometry();
-  ropeGeo.setAttribute('position', new THREE.BufferAttribute(ropePos, 3));
-  const ropeMat = new THREE.LineBasicMaterial({
-    color: 0xa67c4e,
-    fog: true,
+  // Real 3D cylindrical braided hemp rope so it never vanishes under 3x-8x pixelation!
+  const ropeGeo = new THREE.CylinderGeometry(0.032, 0.032, 1.0, 5, 1, true);
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0xc99658,
+    emissive: 0x3b2712,
+    roughness: 0.92,
+    metalness: 0.05,
+    flatShading: true,
   });
-  const ropeLine = new THREE.Line(ropeGeo, ropeMat);
-  ropeLine.frustumCulled = false;
-  group.add(ropeLine);
+  const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
+  ropeMesh.frustumCulled = false;
+  group.add(ropeMesh);
+
+  const _dir = new THREE.Vector3();
+  const _up = new THREE.Vector3(0, 1, 0);
 
   scene.add(group);
 
   function setEndpoints(startPos, hookPos, active) {
     group.visible = Boolean(active);
     if (!active) return;
+
     hookSprite.position.copy(hookPos);
-    ropePos[0] = startPos.x;
-    ropePos[1] = startPos.y;
-    ropePos[2] = startPos.z;
-    ropePos[3] = hookPos.x;
-    ropePos[4] = hookPos.y;
-    ropePos[5] = hookPos.z;
-    ropeGeo.attributes.position.needsUpdate = true;
+
+    _dir.subVectors(hookPos, startPos);
+    const len = _dir.length();
+    if (len > 0.05) {
+      ropeMesh.visible = true;
+      ropeMesh.position.copy(startPos).addScaledVector(_dir, 0.5);
+      ropeMesh.scale.set(1, len, 1);
+      _dir.divideScalar(len);
+      ropeMesh.quaternion.setFromUnitVectors(_up, _dir);
+    } else {
+      ropeMesh.visible = false;
+    }
   }
 
   function updateLighting(lightSources) {
     if (!group.visible) return;
     applyDynamicSpriteLighting(hookMat, hookSprite.position, lightSources);
+    // Keep steel hook claw readable even when latched high on a dark cavern ceiling
+    hookMat.color.r = Math.min(1.2, Math.max(0.38, hookMat.color.r + 0.16));
+    hookMat.color.g = Math.min(1.2, Math.max(0.38, hookMat.color.g + 0.16));
+    hookMat.color.b = Math.min(1.2, Math.max(0.40, hookMat.color.b + 0.18));
   }
 
   function dispose() {
@@ -401,19 +417,22 @@ export function createGrappleVisual(scene) {
 }
 
 /**
- * Warm golden 2D pixel sparkle burst + brief holy glow around a healed player.
+ * Forward stream of 2D golden holy-cross healing particles cast from the Paladin's hands.
+ * Always spawns whenever Healing Touch is used so both caster & allies see the holy cast!
  */
-export function createHealEffect(scene, x, y, z) {
+export function createHealCastEffect(scene, origin, dir, length = 3.8) {
   const group = new THREE.Group();
   scene.add(group);
 
-  const glow = new THREE.PointLight(0xffe073, 14, 10, 1.6);
-  glow.position.set(x, y + 0.9, z);
+  const glow = new THREE.PointLight(0xffe47a, 12, 9, 1.6);
+  glow.position.copy(origin).addScaledVector(dir, 1.0);
   group.add(glow);
 
   const tex = getHealSparkTexture();
   const particles = [];
-  for (let i = 0; i < 14; i++) {
+  const count = 16;
+
+  for (let i = 0; i < count; i++) {
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
@@ -422,23 +441,26 @@ export function createHealEffect(scene, x, y, z) {
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
-    const ang = (i / 14) * Math.PI * 2 + Math.random() * 0.4;
-    const rad = 0.25 + Math.random() * 0.45;
+    const t = 0.35 + (i / count) * Math.max(1.2, length - 0.35);
+    const spread = 0.16 + (i / count) * 0.34;
     sprite.position.set(
-      x + Math.cos(ang) * rad,
-      y + 0.2 + Math.random() * 1.1,
-      z + Math.sin(ang) * rad
+      origin.x + dir.x * t + (Math.random() - 0.5) * spread,
+      origin.y + dir.y * t + (Math.random() - 0.5) * spread - 0.08,
+      origin.z + dir.z * t + (Math.random() - 0.5) * spread
     );
-    const scale = 0.18 + Math.random() * 0.16;
+    const scale = 0.18 + Math.random() * 0.18;
     sprite.scale.set(scale, scale, 1);
     group.add(sprite);
+
     particles.push({
       sprite,
       mat,
-      vy: 1.1 + Math.random() * 1.2,
-      swirl: ang,
-      rad,
-      life: 0.65 + Math.random() * 0.35,
+      vel: new THREE.Vector3(
+        dir.x * (2.2 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.7,
+        dir.y * (1.8 + Math.random() * 1.4) + 0.65 + Math.random() * 0.6,
+        dir.z * (2.2 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.7
+      ),
+      life: 0.42 + Math.random() * 0.28,
       baseScale: scale,
     });
   }
@@ -446,14 +468,84 @@ export function createHealEffect(scene, x, y, z) {
   let age = 0;
   function update(dt) {
     age += dt;
-    glow.intensity = 14 * Math.max(0, 1 - age / 0.55);
+    glow.intensity = 12 * Math.max(0, 1 - age / 0.38);
 
     for (const p of particles) {
       if (age >= p.life) {
         p.sprite.visible = false;
         continue;
       }
-      p.swirl += dt * 3.0;
+      p.sprite.position.addScaledVector(p.vel, dt);
+      p.vel.multiplyScalar(Math.exp(-3.2 * dt));
+      const s = p.baseScale * Math.max(0.06, 1 - age / p.life);
+      p.sprite.scale.set(s, s, 1);
+    }
+
+    if (age >= 0.75) {
+      scene.remove(group);
+      for (const p of particles) p.mat.dispose();
+      return false;
+    }
+    return true;
+  }
+
+  return { update };
+}
+
+/**
+ * Warm golden 2D pixel sparkle burst + brief holy glow swirling around a healed player.
+ */
+export function createHealEffect(scene, x, y, z) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const glow = new THREE.PointLight(0xffe073, 18, 12, 1.5);
+  glow.position.set(x, y + 0.9, z);
+  group.add(glow);
+
+  const tex = getHealSparkTexture();
+  const particles = [];
+  for (let i = 0; i < 18; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      alphaTest: 0.1,
+      fog: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.35;
+    const rad = 0.28 + Math.random() * 0.52;
+    sprite.position.set(
+      x + Math.cos(ang) * rad,
+      y + 0.15 + Math.random() * 1.2,
+      z + Math.sin(ang) * rad
+    );
+    const scale = 0.22 + Math.random() * 0.18;
+    sprite.scale.set(scale, scale, 1);
+    group.add(sprite);
+    particles.push({
+      sprite,
+      mat,
+      vy: 1.2 + Math.random() * 1.3,
+      swirl: ang,
+      rad,
+      life: 0.72 + Math.random() * 0.38,
+      baseScale: scale,
+    });
+  }
+
+  let age = 0;
+  function update(dt) {
+    age += dt;
+    glow.intensity = 18 * Math.max(0, 1 - age / 0.62);
+
+    for (const p of particles) {
+      if (age >= p.life) {
+        p.sprite.visible = false;
+        continue;
+      }
+      p.swirl += dt * 3.4;
       p.sprite.position.x = x + Math.cos(p.swirl) * p.rad;
       p.sprite.position.z = z + Math.sin(p.swirl) * p.rad;
       p.sprite.position.y += p.vy * dt;
@@ -461,7 +553,7 @@ export function createHealEffect(scene, x, y, z) {
       p.sprite.scale.set(s, s, 1);
     }
 
-    if (age >= 1.05) {
+    if (age >= 1.15) {
       scene.remove(group);
       for (const p of particles) p.mat.dispose();
       return false;
