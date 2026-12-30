@@ -8,7 +8,7 @@ import { createEnemyManager } from './enemies.js?v=8';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=8';
 import { createSoundEngine } from './audio.js?v=8';
 import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=8';
-import { INV_COLS, INV_ROWS, HOTBAR_SLOTS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, getUnlockedRecipes, getRecipeById, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=8';
+import { INV_COLS, INV_ROWS, HOTBAR_SLOTS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, getUnlockedRecipes, getRecipeById, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=9';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -269,7 +269,9 @@ let charSheetOpen = false;
 let openChestId = null; // Non-null chestId when viewing a 5x5 chest alongside Inventory!
 let openFurnaceId = null; // Non-null fid when viewing a placed Furnace menu alongside Inventory!
 let menuOpenedAt = 0; // Guard against same-keypress KeyE immediately re-closing a menu!
-let suppressPauseOverlay = false; // Closing an in-game menu via Esc returns to gameplay; 2nd Esc opens pause menu!
+let suppressPauseOverlay = false; // Closing an in-game menu via Esc returns to gameplay; only Esc with NO menu open opens pause menu!
+let escapeClosedMenuAt = 0;
+let pendingRelockAfterEsc = false;
 let activeInvTab = 'inventory'; // 'inventory' | 'crafting'
 let selectedRecipeId = null;
 let activeCraft = null; // { recipe, elapsed, duration } while crafting locks the player!
@@ -1886,7 +1888,7 @@ function beginLocalCraftTimer(recipe) {
   };
   // Close all open menus immediately, hide held item, lock movement & menus until complete!
   if (charSheetOpen) {
-    toggleCharacterSheet(false, { viaEscape: true });
+    toggleCharacterSheet(false);
   }
   localPlayer.setCraftingLocked(true);
   localPlayer.requestLock();
@@ -2199,7 +2201,7 @@ function pickUpActiveFurnace() {
   net?.sendEvent({ kind: 'furnace_pickup', fid });
 
   // Close menu cleanly & hold the Furnace in front of the player!
-  toggleCharacterSheet(false, { viaEscape: true });
+  toggleCharacterSheet(false);
   localPlayer.setCarryingFurnace(true);
   localPlayer.requestLock();
 }
@@ -2231,12 +2233,16 @@ function toggleCharacterSheet(forceState = null, { viaEscape = false } = {}) {
     updateOverlays();
   } else {
     invCursorItemEl.classList.add('hidden');
-    // Leaving a menu via Escape returns cleanly to gameplay (NOT the Escape pause menu!)
+    // Closing any in-game menu NEVER opens the Escape pause menu!
+    suppressPauseOverlay = true;
     if (viaEscape) {
-      suppressPauseOverlay = true;
+      escapeClosedMenuAt = performance.now();
+      pendingRelockAfterEsc = true;
+      updateOverlays();
+    } else {
+      updateOverlays();
+      localPlayer.requestLock();
     }
-    updateOverlays();
-    localPlayer.requestLock();
   }
 }
 
@@ -2672,19 +2678,33 @@ window.addEventListener('keydown', (e) => {
     toggleCharacterSheet(false);
   } else if (e.code === 'Escape' && !e.repeat) {
     if (charSheetOpen) {
-      // First Escape closes ANY active in-game menu cleanly without opening Escape pause menu!
+      // Pressing ESC inside any open menu ONLY closes that menu (never opens Escape pause menu!)
       e.preventDefault();
       toggleCharacterSheet(false, { viaEscape: true });
-    } else if (suppressPauseOverlay) {
-      // Second Escape opens the Escape pause menu normally!
-      e.preventDefault();
-      suppressPauseOverlay = false;
-      updateOverlays();
+    } else if (!localPlayer.isDead()) {
+      // Pressing ESC with NO other menus open opens the Escape pause menu!
+      pendingRelockAfterEsc = false;
+      if (suppressPauseOverlay) {
+        e.preventDefault();
+        suppressPauseOverlay = false;
+        updateOverlays();
+      } else {
+        suppressPauseOverlay = false;
+      }
     }
   } else if (e.code === 'BracketLeft') {
     applyPixelation(pixelationLevel - 1);
   } else if (e.code === 'BracketRight') {
     applyPixelation(pixelationLevel + 1);
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Escape' && pendingRelockAfterEsc) {
+    pendingRelockAfterEsc = false;
+    if (inGame && !charSheetOpen && !localPlayer.isDead()) {
+      localPlayer.requestLock();
+    }
   }
 });
 
@@ -2697,7 +2717,16 @@ canvas.addEventListener('click', () => {
 
 document.addEventListener('pointerlockchange', () => {
   if (localPlayer.isLocked()) {
-    suppressPauseOverlay = false;
+    const elapsedSinceEsc = performance.now() - escapeClosedMenuAt;
+    if (elapsedSinceEsc > 280) {
+      suppressPauseOverlay = false;
+    } else {
+      setTimeout(() => {
+        if (localPlayer.isLocked()) {
+          suppressPauseOverlay = false;
+        }
+      }, 300);
+    }
   }
   updateOverlays();
 });

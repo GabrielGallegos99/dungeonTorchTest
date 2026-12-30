@@ -70,7 +70,7 @@ export const CRAFTING_RECIPES = [
     name: 'Furnace',
     outputId: 'furnace',
     outputQty: 1,
-    duration: 3.5,
+    duration: 20.0,
     classes: ['dwarf'],
     ingredients: [
       { id: 'raw_coal', qty: 10 },
