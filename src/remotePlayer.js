@@ -5,7 +5,7 @@ import {
   computeSpriteFacing4,
 } from './sprites.js';
 import { classIdFromNetCode, getClassDef } from './classes.js';
-import { createGrappleVisual } from './torch.js';
+import { createGrappleVisual } from './torch.js?v=2';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
-import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createExplosionEffect, createHitChipsEffect } from './torch.js';
+import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=2';
 import { createViewmodelOverlay, renderClassPortrait } from './sprites.js';
 import { createEnemyManager } from './enemies.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
