@@ -188,7 +188,7 @@ export function createSoundEngine() {
   }
 
   /**
-   * Short warm fire-staff cast whoosh.
+   * Short warm Fireball Spell cast whoosh.
    */
   function playFireballShoot(distance = 0) {
     const atten = distGain(distance, 24);

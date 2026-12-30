@@ -55,10 +55,10 @@ export const WALKABLE_NORMAL_Y = Math.cos((65 * Math.PI) / 180);
 
 // Terrain Materials
 export const MAT_BEDROCK = 0;
-export const MAT_DIRT = 1;        // 1 hit from pickaxe or fire staff
-export const MAT_STONE = 2;       // 2 hits from pickaxe or fire staff
-export const MAT_IRON = 3;        // 4 hits from pickaxe, immune to fire staff
-export const MAT_METAL_SHEET = 4; // 4 hits from pickaxe, 1 voxel at a time, immune to fire staff
+export const MAT_DIRT = 1;        // 1 hit from pickaxe or fireball spell
+export const MAT_STONE = 2;       // 2 hits from pickaxe or fireball spell
+export const MAT_IRON = 3;        // 4 hits from pickaxe, immune to fireball spell
+export const MAT_METAL_SHEET = 4; // 4 hits from pickaxe, 1 voxel at a time, immune to fireball spell
 
 const MAT_MAX_HP = {
   [MAT_BEDROCK]: 255,

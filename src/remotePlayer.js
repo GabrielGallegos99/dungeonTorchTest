@@ -3,9 +3,9 @@ import {
   getClassPlayerTexture,
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
-} from './sprites.js';
-import { classIdFromNetCode, getClassDef } from './classes.js';
-import { createGrappleVisual } from './torch.js?v=3';
+} from './sprites.js?v=4';
+import { classIdFromNetCode, getClassDef } from './classes.js?v=4';
+import { createGrappleVisual } from './torch.js?v=4';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -43,11 +43,11 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   torchLight.position.set(0, classDef.body.eyeHeight * 0.85, 0);
   root.add(torchLight);
 
-  const staffBaseIntensity = 2.6;
-  const staffLight = new THREE.PointLight(0xff5e1f, staffBaseIntensity, 6.0, 2.0);
-  staffLight.position.set(0, classDef.body.eyeHeight * 0.82, 0);
-  staffLight.visible = false;
-  root.add(staffLight);
+  const fireballBaseIntensity = 2.6;
+  const fireballLight = new THREE.PointLight(0xff5e1f, fireballBaseIntensity, 6.0, 2.0);
+  fireballLight.position.set(0, classDef.body.eyeHeight * 0.82, 0);
+  fireballLight.visible = false;
+  root.add(fireballLight);
 
   const healBaseIntensity = 2.4;
   const healLight = new THREE.PointLight(0xffe073, healBaseIntensity, 5.5, 2.0);
@@ -81,14 +81,14 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
     classDef = getClassDef(currentClassId);
     sprite.scale.set(classDef.body.spriteW, classDef.body.spriteH, 1);
     torchLight.position.y = classDef.body.eyeHeight * 0.85;
-    staffLight.position.y = classDef.body.eyeHeight * 0.82;
+    fireballLight.position.y = classDef.body.eyeHeight * 0.82;
     healLight.position.y = classDef.body.eyeHeight * 0.82;
   }
 
   function setHeldItem(code) {
     heldItem = code || 't';
     torchLight.visible = !isDead && heldItem === 't';
-    staffLight.visible = !isDead && heldItem === 'f';
+    fireballLight.visible = !isDead && heldItem === 'f';
     healLight.visible = !isDead && heldItem === 'h';
   }
 
@@ -164,9 +164,9 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
         + Math.sin(t * 29.7) * 0.025;
       torchLight.intensity = torchBaseIntensity * (1 + flicker);
     }
-    if (staffLight.visible) {
+    if (fireballLight.visible) {
       const pulse = Math.sin(t * 6.5) * 0.12 + Math.sin(t * 15.2) * 0.06;
-      staffLight.intensity = staffBaseIntensity * (1 + pulse);
+      fireballLight.intensity = fireballBaseIntensity * (1 + pulse);
     }
     if (healLight.visible) {
       const pulse = Math.sin(t * 5.0) * 0.14;
@@ -224,12 +224,12 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
         b: 0.30,
       };
     }
-    if (staffLight.visible) {
+    if (fireballLight.visible) {
       return {
         x: root.position.x,
-        y: root.position.y + staffLight.position.y,
+        y: root.position.y + fireballLight.position.y,
         z: root.position.z,
-        intensity: staffLight.intensity,
+        intensity: fireballLight.intensity,
         distance: 6.0,
         decay: 2.0,
         r: 1.0,

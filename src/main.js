@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
-import { createLocalPlayer } from './player.js?v=3';
-import { createRemotePlayer } from './remotePlayer.js?v=3';
-import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=3';
-import { createViewmodelOverlay, renderClassPortrait } from './sprites.js?v=3';
-import { createEnemyManager } from './enemies.js';
-import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
-import { createSoundEngine } from './audio.js';
-import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js';
+import { createLocalPlayer } from './player.js?v=4';
+import { createRemotePlayer } from './remotePlayer.js?v=4';
+import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=4';
+import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait } from './sprites.js?v=4';
+import { createEnemyManager } from './enemies.js?v=4';
+import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=4';
+import { createSoundEngine } from './audio.js?v=4';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=4';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -32,6 +32,19 @@ const classRoomSubtitle = document.getElementById('class-room-subtitle');
 const classGrid = document.getElementById('class-grid');
 const btnClassBack = document.getElementById('btn-class-back');
 const btnClassConfirm = document.getElementById('btn-class-confirm');
+
+const charSheetOverlay = document.getElementById('char-sheet-overlay');
+const charPortraitCanvas = document.getElementById('char-portrait-canvas');
+const charPortraitCaption = document.getElementById('char-portrait-caption');
+const charClassName = document.getElementById('char-class-name');
+const charClassTagline = document.getElementById('char-class-tagline');
+const charHpFill = document.getElementById('char-hp-fill');
+const charHpText = document.getElementById('char-hp-text');
+const charCoreStats = document.getElementById('char-core-stats');
+const charAbilityStats = document.getElementById('char-ability-stats');
+const charGearList = document.getElementById('char-gear-list');
+const charSkillList = document.getElementById('char-skill-list');
+const btnCloseCharSheet = document.getElementById('btn-close-charsheet');
 
 const hud = document.getElementById('hud');
 const hudRoomCode = document.getElementById('hud-room-code');
@@ -212,6 +225,7 @@ let roomJoinedAt = 0;
 const characterSheet = createCharacterSheet('dwarf');
 let selectedClassId = 'dwarf';
 let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
+let charSheetOpen = false;
 
 /**
  * Single-Authority Simulation Host Election (immune to PC clock skew & join race conditions!):
@@ -454,6 +468,7 @@ function updateHealthUI(hp, maxHp, delta, cause) {
   } else if (delta > 0 && cause === 'Healing Touch') {
     triggerHealFlash();
   }
+  if (charSheetOpen) renderCharacterSheetUI();
 }
 
 /**
@@ -1082,8 +1097,108 @@ function updateConnectionUI(peerCount, modeLabel) {
   }
 }
 
+function renderCharacterSheetUI() {
+  const def = characterSheet.getClassDef();
+  const body = characterSheet.getBody();
+  const stats = characterSheet.stats;
+  const hp = localPlayer.getHealth();
+  const maxHp = localPlayer.getMaxHealth();
+
+  renderDarkFantasyPortrait(charPortraitCanvas, def.id);
+  charPortraitCaption.textContent = def.name.toUpperCase();
+  charClassName.textContent = def.name;
+  charClassTagline.textContent = def.tagline;
+
+  const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
+  const hue = pct >= 50 ? 32 + ((pct - 50) / 50) * 106 : 4 + (pct / 50) * 28;
+  charHpFill.style.width = `${pct}%`;
+  charHpFill.style.backgroundColor = `hsl(${Math.round(hue)}, 74%, 52%)`;
+  charHpText.textContent = `${hp} / ${maxHp}`;
+
+  const sizeLabel = body.scale < 0.75 ? 'Half' : body.scale > 1.05 ? 'Tall' : 'Standard';
+  const coreRows = [
+    ['Max Health', `${maxHp}`],
+    ['Move Speed', `${stats.moveSpeed.toFixed(2)} m/s`],
+    ['Jump Power', `${stats.jumpVelocity.toFixed(2)} m/s`],
+    ['Air Control', `${stats.airAccel.toFixed(1)}`],
+    ['Stature', `${sizeLabel} (${body.height.toFixed(2)}m)`],
+    ['Width', `${(body.radius * 2).toFixed(2)}m`],
+  ];
+  charCoreStats.innerHTML = coreRows
+    .map(([lbl, val]) => `<div class="char-stat-item"><span class="char-stat-label">${lbl}</span><span class="char-stat-val">${val}</span></div>`)
+    .join('');
+
+  let abilityRows = [];
+  if (def.id === 'dwarf') {
+    abilityRows = [
+      ['Pickaxe Reach', `${stats.mineReach.toFixed(1)} m`],
+      ['Mine Cadence', `${stats.mineCooldown.toFixed(2)} s`],
+    ];
+  } else if (def.id === 'wizard') {
+    abilityRows = [
+      ['Spell Cooldown', `${stats.fireballCooldown.toFixed(2)} s`],
+      ['Blast Radius', `${FIREBALL_BLAST_RADIUS.toFixed(2)} m`],
+    ];
+  } else if (def.id === 'paladin') {
+    abilityRows = [
+      ['Healing Touch', `+${Math.round(stats.healAmount)} HP`],
+      ['Cast Range', `${stats.healRange.toFixed(1)} m`],
+      ['Cast Cooldown', `${stats.healCooldown.toFixed(2)} s`],
+    ];
+  } else {
+    abilityRows = [
+      ['Grapple Range', `${Math.round(stats.grappleRange)} m`],
+      ['Reel Speed', `${stats.grappleReelSpeed.toFixed(1)} m/s`],
+      ['Pull Force', `${stats.grapplePull.toFixed(1)}`],
+    ];
+  }
+  charAbilityStats.innerHTML = abilityRows
+    .map(([lbl, val]) => `<div class="char-stat-item"><span class="char-stat-label">${lbl}</span><span class="char-stat-val">${val}</span></div>`)
+    .join('');
+
+  const loadoutNames = characterSheet.getLoadout().map((id) => ITEM_META[id]?.name || id).join(', ');
+  const eq = characterSheet.getEquipment();
+  const gearRows = [
+    ['Loadout', loadoutNames],
+    ['Weapon', eq.weapon?.name || 'Empty'],
+    ['Offhand', eq.offhand?.name || 'Empty'],
+    ['Armor', eq.armor?.name || 'Empty'],
+    ['Relic', eq.relic?.name || 'Empty'],
+  ];
+  charGearList.innerHTML = gearRows
+    .map(([slot, val]) => `<div class="char-list-row"><span class="char-muted">${slot}</span><span>${val}</span></div>`)
+    .join('');
+
+  charSkillList.innerHTML = (def.skills || [])
+    .map((sk) => `<div><strong>${sk.name}</strong><div class="char-muted">${sk.desc}</div></div>`)
+    .join('');
+}
+
+function toggleCharacterSheet(forceState = null) {
+  if (!inGame || localPlayer.isDead()) return;
+  const next = forceState !== null ? Boolean(forceState) : !charSheetOpen;
+  if (next === charSheetOpen) return;
+  charSheetOpen = next;
+  if (charSheetOpen) {
+    renderCharacterSheetUI();
+    if (document.pointerLockElement === canvas) {
+      document.exitPointerLock();
+    }
+    updateOverlays();
+  } else {
+    updateOverlays();
+    localPlayer.requestLock();
+  }
+}
+
+characterSheet.onChange(() => {
+  if (charSheetOpen) renderCharacterSheetUI();
+});
+
 function updateOverlays() {
   if (!inGame) {
+    charSheetOpen = false;
+    charSheetOverlay.classList.add('hidden');
     if (pendingRoomChoice) {
       lobbyOverlay.classList.add('hidden');
       classOverlay.classList.remove('hidden');
@@ -1108,6 +1223,8 @@ function updateOverlays() {
   healthWrap.classList.remove('hidden');
 
   if (localPlayer.isDead()) {
+    charSheetOpen = false;
+    charSheetOverlay.classList.add('hidden');
     deathOverlay.classList.remove('hidden');
     pauseOverlay.classList.add('hidden');
     crosshair.classList.add('hidden');
@@ -1116,6 +1233,15 @@ function updateOverlays() {
   }
 
   deathOverlay.classList.add('hidden');
+  if (charSheetOpen) {
+    charSheetOverlay.classList.remove('hidden');
+    pauseOverlay.classList.add('hidden');
+    crosshair.classList.add('hidden');
+    pickupPrompt.classList.add('hidden');
+    return;
+  }
+
+  charSheetOverlay.classList.add('hidden');
   if (localPlayer.isLocked()) {
     pauseOverlay.classList.add('hidden');
     crosshair.classList.remove('hidden');
@@ -1412,11 +1538,26 @@ for (const slider of [pausePixelSlider, lobbyPixelSlider]) {
   slider.addEventListener('click', (e) => e.stopPropagation());
 }
 
+btnCloseCharSheet.addEventListener('click', () => {
+  toggleCharacterSheet(false);
+});
+
+charSheetOverlay.addEventListener('click', (e) => {
+  if (e.target === charSheetOverlay) {
+    toggleCharacterSheet(false);
+  }
+});
+
 window.addEventListener('keydown', (e) => {
   if (!inGame) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-  if (e.code === 'BracketLeft') {
+  if (e.code === 'KeyF' && !e.repeat) {
+    e.preventDefault();
+    toggleCharacterSheet();
+  } else if (e.code === 'Escape' && charSheetOpen) {
+    toggleCharacterSheet(false);
+  } else if (e.code === 'BracketLeft') {
     applyPixelation(pixelationLevel - 1);
   } else if (e.code === 'BracketRight') {
     applyPixelation(pixelationLevel + 1);

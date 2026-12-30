@@ -271,7 +271,7 @@ export function createViewmodelOverlay(canvasEl) {
   // All 5 first-person item overlays built in one unified crisp 200x125 retro pixel-art style!
   const anims = {
     torch: buildTorchOverlayFrames(),
-    staff: buildFireballOverlayFrames(),
+    fireball: buildFireballOverlayFrames(),
     pickaxe: buildPickaxeOverlayFrames(),
     heal: buildHealingTouchOverlayFrames(),
     grapple: buildGrappleHookOverlayFrames(),
@@ -395,7 +395,7 @@ export function createViewmodelOverlay(canvasEl) {
         }
       }
       frameIdx = Math.min(pickFrame, gif.frames.length - 1);
-    } else if (activeItem === 'staff') {
+    } else if (activeItem === 'fireball') {
       if (firePlaying) {
         fireTimer += dt;
         while (fireTimer >= FIRE_FRAME_TIME) {
@@ -676,87 +676,165 @@ function buildFireballOverlayFrames() {
 }
 
 /**
- * Procedural 200x125 5-frame Pickaxe Swing overlay in the same crisp style as Grappling Hook.
- * Right hand in rugged brown & brass Dwarven Blastminer cuff wielding a forged-steel mining pickaxe!
- *   0: Idle upright   1: Wind-up   2: Peak cock-back   3: Powerful diagonal strike   4: Follow-through
+ * Procedural 200x125 5-frame Minecraft-style Forward-Depth Pickaxe Swing overlay!
+ * Projects 3D pickaxe geometry with real perspective foreshortening so the swing plunges
+ * FORWARD into depth in front of the player (instead of slapping sideways to the left).
+ *   0: Idle 3/4 forward pose  1: Lift wind-up  2: Forward plunge  3: Deep impact strike  4: Pull-back
  */
 function buildPickaxeOverlayFrames() {
   const frames = [];
-  const delays = [0.065, 0.065, 0.065, 0.065, 0.065];
+  const delays = [0.062, 0.062, 0.062, 0.062, 0.062];
 
   const drawPoly = (ctx, pts, color) => {
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.moveTo(Math.round(pts[0][0]), Math.round(pts[0][1]));
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(Math.round(pts[i][0]), Math.round(pts[i][1]));
+    }
     ctx.closePath();
     ctx.fill();
   };
 
-  // Pose table: [handX, handY, angleRad]
-  const poses = [
-    [156, 88, -0.22], // 0: Idle held steady at bottom-right
-    [164, 84,  0.22], // 1: Wind-up right
-    [170, 82,  0.52], // 2: Peak cock-back
-    [138, 80, -0.92], // 3: Full strike sweeping forward-left!
-    [146, 94, -0.62], // 4: Follow-through recovery
+  // True 3D-to-2D perspective helper (camera at origin looking down -Z; +X right, +Y up)
+  function project3D(pt, rig) {
+    let [x, y, z] = pt;
+    // Rotate pitch forward around X (positive pitch tips the pickaxe head FORWARD away from camera!)
+    const cp = Math.cos(rig.pitch), sp = Math.sin(rig.pitch);
+    const y1 = y * cp - z * sp;
+    const z1 = y * sp + z * cp;
+    // Rotate yaw around Y (align blade pointing straight ahead into depth!)
+    const cy = Math.cos(rig.yaw), sy = Math.sin(rig.yaw);
+    const x2 = x * cy + z1 * sy;
+    const z2 = -x * sy + z1 * cy;
+    // Subtle roll around Z
+    const cr = Math.cos(rig.roll), sr = Math.sin(rig.roll);
+    const x3 = x2 * cr - y1 * sr + rig.tx;
+    const y3 = x2 * sr + y1 * cr + rig.ty;
+    const z3 = z2 + rig.tz; // depth in front of camera (> 0)
+
+    const fov = 148;
+    const invZ = fov / Math.max(0.35, z3);
+    return [100 + x3 * invZ, 62 - y3 * invZ, z3];
+  }
+
+  // Draw a thick 3D projected quad strip between two 3D points with screen-space half-width
+  function drawBeam3D(ctx, a3, b3, wA, wB, color, rig) {
+    const a = project3D(a3, rig);
+    const b = project3D(b3, rig);
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const rA = (wA * 148) / Math.max(0.35, a[2]);
+    const rB = (wB * 148) / Math.max(0.35, b[2]);
+    drawPoly(ctx, [
+      [a[0] + nx * rA, a[1] + ny * rA],
+      [b[0] + nx * rB, b[1] + ny * rB],
+      [b[0] - nx * rB, b[1] - ny * rB],
+      [a[0] - nx * rA, a[1] - ny * rA],
+    ], color);
+  }
+
+  // 5 Minecraft-like forward-depth swing keyframes:
+  //   pitch > 0 tips the head FORWARD into depth (-Z/+Z away from player into the block ahead!)
+  //   tz increases during strike so the tool visibly plunges deeper into the scene!
+  const rigs = [
+    // 0: Idle (3/4 view at bottom-right, blade aligned forward into depth)
+    { tx: 0.72, ty: -0.44, tz: 1.52, pitch:  0.18, yaw: -0.32, roll:  0.10 },
+    // 1: Slight raise & pull closer to wind up before chopping forward
+    { tx: 0.74, ty: -0.26, tz: 1.44, pitch: -0.22, yaw: -0.26, roll:  0.04 },
+    // 2: Mid forward chop plunging toward crosshair depth!
+    { tx: 0.56, ty: -0.34, tz: 1.72, pitch:  0.72, yaw: -0.16, roll:  0.22 },
+    // 3: Deep forward impact thrust straight into the block ahead!
+    { tx: 0.44, ty: -0.52, tz: 1.98, pitch:  1.22, yaw: -0.08, roll:  0.28 },
+    // 4: Recoil pull-back returning smoothly to idle
+    { tx: 0.62, ty: -0.54, tz: 1.66, pitch:  0.60, yaw: -0.24, roll:  0.18 },
   ];
 
   for (let f = 0; f < 5; f++) {
-    const [hx, hy, ang] = poses[f];
+    const rig = rigs[f];
     const c = makePixelCanvas(200, 125, (ctx) => {
-      // Draw rotated forged-steel pickaxe around hand grip (hx, hy)
-      ctx.save();
-      ctx.translate(hx, hy);
-      ctx.rotate(ang);
+      // Pickaxe local 3D coordinates (grip at origin, shaft up +Y, forward mining spike along +Z away from camera!)
+      const shaftBot = [0, -0.32, 0];
+      const shaftTop = [0,  0.64, 0];
+      const hubPos   = [0,  0.60, 0];
 
-      // Sturdy oak pickaxe shaft
-      drawPoly(ctx, [[-4, 24], [4, 24], [3, -44], [-3, -44]], '#2b160b');
-      drawPoly(ctx, [[-3, 22], [3, 22], [2, -42], [-2, -42]], '#7a4626');
-      pxRect(ctx, -2, -40, 2, 60, '#9c5f36');
+      // Back chisel spike (pointing slightly back-down toward -Z)
+      const backMid  = [0,  0.54, -0.22];
+      const backTip  = [0,  0.38, -0.38];
 
-      // Iron collar hub at head
-      pxRect(ctx, -6, -46, 12, 10, '#1a1d24');
-      pxRect(ctx, -5, -45, 10, 8, '#5a6270');
-      pxRect(ctx, -4, -44, 4, 6, '#8791a3');
-      pxRect(ctx, -2, -42, 4, 3, '#d9a432'); // Dwarven brass rivet band
+      // Front primary mining blade (curved arch plunging FORWARD along +Z into the rock!)
+      const fwdMid1  = [0,  0.59,  0.24];
+      const fwdMid2  = [0,  0.46,  0.46];
+      const fwdTip   = [0,  0.26,  0.56];
 
-      // Curved double-pointed forged-steel pickaxe blades!
-      // Front-left main mining spike (long & sharp!)
-      drawPoly(ctx, [
-        [-5, -44], [-22, -42], [-38, -32], [-44, -22],
-        [-34, -24], [-20, -33], [-5, -36],
-      ], '#181b22');
-      drawPoly(ctx, [
-        [-5, -43], [-21, -41], [-36, -32], [-41, -24],
-        [-33, -26], [-20, -34], [-5, -37],
-      ], '#8c96a8');
-      // Sharp bright metallic bevel highlight on top curve
-      drawPoly(ctx, [[-6, -43], [-21, -41], [-36, -32], [-30, -32], [-18, -38], [-6, -40]], '#d2dceb');
+      // 1. Sturdy oak handle (dark outline + warm oak + highlight)
+      drawBeam3D(ctx, shaftBot, shaftTop, 0.068, 0.062, '#241209', rig);
+      drawBeam3D(ctx, shaftBot, shaftTop, 0.050, 0.044, '#7a4626', rig);
+      drawBeam3D(ctx, [0.015, -0.30, 0], [0.015, 0.62, 0], 0.022, 0.020, '#a3643a', rig);
 
-      // Back-right chisel spike
-      drawPoly(ctx, [
-        [5, -44], [20, -40], [32, -30], [26, -26], [16, -33], [5, -36],
-      ], '#181b22');
-      drawPoly(ctx, [
-        [5, -43], [19, -39], [29, -30], [25, -28], [16, -34], [5, -37],
-      ], '#737c8c');
+      // 2. Back chisel spike (drawn behind hub)
+      drawBeam3D(ctx, hubPos, backMid, 0.072, 0.056, '#161920', rig);
+      drawBeam3D(ctx, backMid, backTip, 0.056, 0.014, '#161920', rig);
+      drawBeam3D(ctx, hubPos, backMid, 0.052, 0.038, '#6c7585', rig);
+      drawBeam3D(ctx, backMid, backTip, 0.038, 0.008, '#858fa1', rig);
 
-      // Crisp metallic glint flash on strike frame!
+      // 3. Forward curved forged-steel mining blade (plunges forward into depth!)
+      drawBeam3D(ctx, hubPos, fwdMid1, 0.082, 0.070, '#161920', rig);
+      drawBeam3D(ctx, fwdMid1, fwdMid2, 0.070, 0.052, '#161920', rig);
+      drawBeam3D(ctx, fwdMid2, fwdTip, 0.052, 0.014, '#161920', rig);
+
+      drawBeam3D(ctx, hubPos, fwdMid1, 0.060, 0.052, '#8b95a8', rig);
+      drawBeam3D(ctx, fwdMid1, fwdMid2, 0.052, 0.036, '#9ca7ba', rig);
+      drawBeam3D(ctx, fwdMid2, fwdTip, 0.036, 0.009, '#b8c3d9', rig);
+
+      // Crisp metallic top bevel edge highlight
+      drawBeam3D(ctx, [0, 0.64, 0.03], [0, 0.62, 0.25], 0.022, 0.018, '#dbe5f5', rig);
+      drawBeam3D(ctx, [0, 0.62, 0.25], [0, 0.49, 0.47], 0.018, 0.012, '#eef4ff', rig);
+
+      // 4. Iron hub collar + Dwarven brass band
+      const hubP = project3D(hubPos, rig);
+      const hr = Math.max(4, Math.round((0.092 * 148) / Math.max(0.35, hubP[2])));
+      pxRect(ctx, hubP[0] - hr, hubP[1] - hr, hr * 2, hr * 2, '#181b22');
+      pxRect(ctx, hubP[0] - hr + 1, hubP[1] - hr + 1, hr * 2 - 2, hr * 2 - 2, '#5a6270');
+      pxRect(ctx, hubP[0] - hr + 2, hubP[1] - 2, hr * 2 - 4, 4, '#d9a432');
+
+      // Impact glint right at the forward-plunging blade tip on strike frames (2 & 3)!
       if (f === 3) {
-        pxRect(ctx, -44, -26, 8, 2, '#fff5cc');
-        pxRect(ctx, -41, -29, 2, 8, '#fff5cc');
+        const tipP = project3D(fwdTip, rig);
+        pxRect(ctx, tipP[0] - 6, tipP[1] - 1, 13, 2, '#fff7cc');
+        pxRect(ctx, tipP[0] - 1, tipP[1] - 6, 2, 13, '#fff7cc');
+        pxRect(ctx, tipP[0] - 3, tipP[1] - 3, 6, 6, '#ffe073');
       }
 
-      ctx.restore();
+      // 5. Forearm & rugged brown-and-brass Dwarven Blastminer cuff + fist gripping the handle
+      const handP = project3D([0, -0.02, 0], rig);
+      const hx = Math.round(handP[0]);
+      const hy = Math.round(handP[1]);
+      const hs = Math.max(0.76, Math.min(1.12, 1.52 / rig.tz));
 
-      // Forearm & brown-and-brass Dwarven Blastminer cuff extending off bottom-right
-      drawPoly(ctx, [[hx - 1, hy + 10], [hx + 17, hy + 8], [hx + 27, 125], [hx + 5, 125]], '#5e361c');
-      drawPoly(ctx, [[hx, hy + 9], [hx + 17, hy + 7], [hx + 18, hy + 13], [hx + 1, hy + 15]], '#d9a432');
-      // Gripping hand / fist over shaft
-      drawPoly(ctx, [[hx - 10, hy - 4], [hx + 10, hy - 6], [hx + 14, hy + 12], [hx - 6, hy + 14]], '#d6a472');
-      pxRect(ctx, hx - 8, hy - 2, 14, 3, '#e8bc8e');
-      pxRect(ctx, hx - 7, hy + 3, 12, 2, '#b38052');
+      drawPoly(ctx, [
+        [hx - 2 * hs, hy + 10 * hs],
+        [hx + 16 * hs, hy + 8 * hs],
+        [hx + 34, 126],
+        [hx + 8, 126],
+      ], '#5e361c');
+      drawPoly(ctx, [
+        [hx - 1 * hs, hy + 9 * hs],
+        [hx + 16 * hs, hy + 7 * hs],
+        [hx + 18 * hs, hy + 13 * hs],
+        [hx + 1 * hs, hy + 15 * hs],
+      ], '#d9a432');
+      drawPoly(ctx, [
+        [hx - 10 * hs, hy - 5 * hs],
+        [hx + 10 * hs, hy - 6 * hs],
+        [hx + 13 * hs, hy + 11 * hs],
+        [hx - 7 * hs, hy + 12 * hs],
+      ], '#d6a472');
+      pxRect(ctx, hx - 8 * hs, hy - 3 * hs, 14 * hs, 3 * hs, '#e8bc8e');
+      pxRect(ctx, hx - 7 * hs, hy + 2 * hs, 12 * hs, 2 * hs, '#b38052');
     });
     frames.push(c);
   }
@@ -1625,6 +1703,281 @@ export function renderClassPortrait(canvasEl, classId, heldItem = 't') {
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
   ctx.drawImage(src, 0, 0);
+}
+
+/**
+ * Renders a moody, high-detail Dark Fantasy pixel-art bust portrait (96x120)
+ * for the [F] Character Sheet with torchlit chiaroscuro & gothic stone arch framing.
+ */
+export function renderDarkFantasyPortrait(canvasEl, classId) {
+  if (!canvasEl) return;
+  const W = 96;
+  const H = 120;
+  canvasEl.width = W;
+  canvasEl.height = H;
+  const ctx = canvasEl.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const cls = classId || 'dwarf';
+
+  const drawPoly = (pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(pts[0][0]), Math.round(pts[0][1]));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(Math.round(pts[i][0]), Math.round(pts[i][1]));
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // 1. Moody subterranean dark-fantasy backdrop + subtle radial torch aura
+  const auraColors = {
+    dwarf:   ['#3a1d0d', '#1c0f0a', '#09070a'],
+    wizard:  ['#2a1840', '#160d24', '#08060d'],
+    paladin: ['#3b3015', '#1b170e', '#09080c'],
+    hunter:  ['#132b1c', '#0b1812', '#060a09'],
+  };
+  const [cInner, cMid, cOuter] = auraColors[cls] || auraColors.dwarf;
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const d = Math.hypot((x - 48) / 42, (y - 54) / 52);
+      // Bayer-style retro pixel dithering between moody dark fantasy tones
+      const dither = ((x & 1) ^ (y & 1)) * 0.08;
+      if (d + dither < 0.56) ctx.fillStyle = cInner;
+      else if (d + dither < 0.94) ctx.fillStyle = cMid;
+      else ctx.fillStyle = cOuter;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+
+  // Subtle carved stone dungeon arch silhouettes in background
+  for (let y = 4; y < H - 4; y++) {
+    for (let x = 4; x < W - 4; x++) {
+      const archDist = Math.hypot((x - 48) / 40, Math.min(0, y - 46) / 40);
+      if (x < 9 || x > W - 10 || (y < 46 && archDist > 0.95)) {
+        const brick = ((Math.floor(y / 8) + Math.floor(x / 12)) % 2 === 0) ? '#1c1b22' : '#141319';
+        ctx.fillStyle = brick;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  // 2. Class-specific Dark Fantasy Character Bust Portrait
+  if (cls === 'dwarf') {
+    // Pickaxe head & shaft peeking behind right shoulder
+    drawPoly([[62, 66], [84, 34], [88, 38], [67, 70]], '#5e361c');
+    drawPoly([[72, 26], [87, 35], [91, 50], [84, 46], [80, 38], [69, 32]], '#757f91');
+    drawPoly([[74, 27], [86, 35], [89, 44], [84, 39]], '#b8c3d6');
+
+    // Broad stocky shoulders & riveted leather-and-iron mining harness
+    drawPoly([[10, 118], [16, 82], [80, 82], [86, 118]], '#140c0a');
+    drawPoly([[13, 118], [18, 84], [78, 84], [83, 118]], '#5e331b');
+    drawPoly([[14, 118], [19, 86], [36, 86], [34, 118]], '#854a28'); // Warm left torchlight
+    // Iron shoulder rivets & strap
+    drawPoly([[15, 84], [30, 84], [28, 98], [13, 98]], '#474d59');
+    drawPoly([[66, 84], [81, 84], [83, 98], [68, 98]], '#323640');
+    pxRect(ctx, 18, 88, 3, 3, '#98a3b8');
+    pxRect(ctx, 74, 88, 3, 3, '#6e7687');
+    drawPoly([[26, 84], [34, 84], [48, 118], [38, 118]], '#3b2010');
+    pxRect(ctx, 35, 102, 7, 6, '#d9a432'); // Brass harness buckle
+
+    // Rugged soot-smudged dwarf face & thick nose
+    pxRect(ctx, 28, 46, 40, 28, '#170f0c');
+    pxRect(ctx, 30, 48, 36, 24, '#c28d64');
+    pxRect(ctx, 30, 48, 16, 22, '#deaa7e'); // Torchlit cheek
+    pxRect(ctx, 56, 48, 10, 22, '#8c5e3e'); // Shadowed cheek
+    // Thick furrowed ginger brows & intense eyes
+    pxRect(ctx, 33, 52, 12, 4, '#b84918');
+    pxRect(ctx, 51, 52, 12, 4, '#8f3610');
+    pxRect(ctx, 35, 56, 7, 3, '#17110e');
+    pxRect(ctx, 53, 56, 7, 3, '#17110e');
+    pxRect(ctx, 37, 56, 2, 2, '#ffd88a'); // Fiery torch reflection in eyes
+    pxRect(ctx, 55, 56, 2, 2, '#e6b86a');
+    // Broad bulbous dwarf nose
+    pxRect(ctx, 44, 56, 8, 9, '#d6976c');
+    pxRect(ctx, 45, 57, 4, 5, '#edb58a');
+    pxRect(ctx, 44, 64, 8, 2, '#96613e');
+
+    // Riveted Iron Mining Helmet + Glowing Brass Headlamp Jewel!
+    drawPoly([[22, 49], [25, 24], [48, 16], [71, 24], [74, 49]], '#14161c');
+    drawPoly([[24, 48], [27, 26], [48, 18], [69, 26], [72, 48]], '#525a69');
+    drawPoly([[26, 46], [29, 27], [46, 20], [48, 46]], '#7c8699'); // Lit steel left dome
+    pxRect(ctx, 22, 44, 52, 6, '#2d313b'); // Heavy brow rim
+    pxRect(ctx, 24, 45, 24, 3, '#636c7d');
+    // Brass headlamp housing + warm glowing amber candle lens
+    pxRect(ctx, 41, 28, 14, 15, '#2b1e0a');
+    pxRect(ctx, 42, 29, 12, 13, '#c9932c');
+    pxRect(ctx, 44, 31, 8, 9, '#ffdf6b');
+    pxRect(ctx, 46, 33, 4, 5, '#fff9d6');
+
+    // Glorious Massive Braided Ginger/Copper Beard with Gold Rings!
+    drawPoly([[22, 64], [74, 64], [76, 94], [64, 114], [48, 118], [32, 114], [20, 94]], '#6e280c');
+    drawPoly([[25, 65], [71, 65], [72, 92], [60, 110], [48, 115], [35, 110], [24, 92]], '#ba4b1a');
+    // Lit left beard waves & mustache
+    drawPoly([[26, 66], [48, 66], [48, 112], [35, 108], [25, 90]], '#e06928');
+    pxRect(ctx, 32, 65, 32, 7, '#f07c35'); // Thick sweeping mustache
+    pxRect(ctx, 34, 69, 28, 3, '#9c3a12');
+    // Twin braided beard tails with gleaming gold clasp rings
+    pxRect(ctx, 34, 96, 8, 4, '#f0c446');
+    pxRect(ctx, 54, 96, 8, 4, '#c4962b');
+    pxRect(ctx, 44, 104, 8, 4, '#f0c446');
+  } else if (cls === 'wizard') {
+    // Rising crimson-gold arcane embers in dark background
+    const sparks = [[18, 36], [78, 30], [22, 74], [74, 68], [66, 22], [28, 26]];
+    for (const [sx, sy] of sparks) {
+      pxRect(ctx, sx, sy, 2, 2, '#ff9436');
+      pxRect(ctx, sx, sy - 1, 1, 1, '#ffe678');
+    }
+
+    // High-collared starry indigo arcane robe bust
+    drawPoly([[10, 118], [20, 74], [76, 74], [86, 118]], '#100c1f');
+    drawPoly([[13, 118], [22, 76], [74, 76], [83, 118]], '#2e2663');
+    drawPoly([[15, 118], [24, 78], [46, 78], [42, 118]], '#4c4196'); // Lit left fold
+    // High arcane mantle collar + golden embroidery
+    drawPoly([[20, 76], [28, 56], [40, 72], [56, 72], [68, 56], [76, 76]], '#3c327d');
+    drawPoly([[22, 74], [29, 59], [38, 72]], '#d9b03b');
+    drawPoly([[74, 74], [67, 59], [58, 72]], '#9e7c24');
+    // Glowing golden rune trim down center robe
+    pxRect(ctx, 45, 84, 6, 34, '#1b153d');
+    pxRect(ctx, 47, 88, 2, 4, '#ffe678');
+    pxRect(ctx, 47, 98, 2, 4, '#ffe678');
+    pxRect(ctx, 47, 108, 2, 4, '#ffe678');
+
+    // Deeply shadowed face beneath wide wizard hat brim with glowing amber eyes!
+    pxRect(ctx, 30, 44, 36, 28, '#0c0814');
+    pxRect(ctx, 34, 48, 28, 18, '#21182b');
+    // Piercing glowing fiery-amber wizard eyes!
+    pxRect(ctx, 37, 53, 6, 3, '#f26a1b');
+    pxRect(ctx, 53, 53, 6, 3, '#f26a1b');
+    pxRect(ctx, 39, 53, 3, 2, '#fff099');
+    pxRect(ctx, 55, 53, 3, 2, '#fff099');
+
+    // Long flowing silver-white wizard beard catching warm firelight!
+    drawPoly([[30, 62], [66, 62], [62, 92], [48, 110], [34, 92]], '#7d8699');
+    drawPoly([[33, 63], [63, 63], [58, 90], [48, 106], [38, 90]], '#c8d1e0');
+    drawPoly([[34, 64], [48, 64], [48, 104], [38, 88]], '#eef3fa');
+    pxRect(ctx, 36, 62, 24, 5, '#ffffff');
+
+    // Tall Crooked Pointed Midnight-Indigo Wizard Hat!
+    drawPoly([[10, 46], [48, 36], [86, 46], [82, 52], [48, 46], [14, 52]], '#120d24');
+    drawPoly([[13, 46], [48, 38], [83, 46], [78, 50], [48, 44], [18, 50]], '#3b327a');
+    drawPoly([[26, 42], [38, 16], [56, 8], [72, 16], [62, 22], [68, 42]], '#120d24');
+    drawPoly([[28, 41], [40, 18], [56, 10], [68, 16], [58, 22], [66, 41]], '#352c70');
+    drawPoly([[29, 40], [41, 19], [54, 12], [48, 40]], '#5649ab');
+    // Golden arcane hat band + star sigil
+    drawPoly([[28, 37], [67, 37], [68, 42], [27, 42]], '#e0b53f');
+    pxRect(ctx, 46, 36, 4, 7, '#fff29e');
+  } else if (cls === 'paladin') {
+    // Subtle golden radiant halo ring behind the Paladin's helmet!
+    for (let a = 0; a < 48; a++) {
+      const ang = (a / 48) * Math.PI * 2;
+      const hx = Math.round(48 + Math.cos(ang) * 29);
+      const hy = Math.round(44 + Math.sin(ang) * 29);
+      if (hy < 78) pxRect(ctx, hx, hy, 2, 2, a % 2 === 0 ? '#d9a734' : '#8c691c');
+    }
+
+    // Towering Broad Armored Shoulders, Golden Pauldrons, & White Cross Surcoat
+    drawPoly([[6, 118], [14, 74], [82, 74], [90, 118]], '#161820');
+    // Gleaming curved golden shoulder pauldrons
+    drawPoly([[8, 96], [14, 72], [34, 74], [32, 96]], '#c99324');
+    drawPoly([[10, 94], [16, 74], [32, 76], [28, 92]], '#f2c84b');
+    drawPoly([[88, 96], [82, 72], [62, 74], [64, 96]], '#8c6416');
+    drawPoly([[85, 94], [80, 75], [64, 76], [67, 92]], '#c99324');
+
+    // Polished steel gorget & white-and-gold Paladin tabard
+    drawPoly([[24, 118], [26, 78], [70, 78], [72, 118]], '#cfd6e3');
+    drawPoly([[26, 118], [28, 80], [48, 80], [48, 118]], '#edf2fa');
+    // Bold golden cross emblem across chestplate
+    pxRect(ctx, 44, 82, 8, 34, '#e6b83e');
+    pxRect(ctx, 32, 92, 32, 7, '#e6b83e');
+    pxRect(ctx, 45, 83, 4, 32, '#fff099');
+    pxRect(ctx, 33, 93, 30, 3, '#fff099');
+
+    // Gleaming Silver Crested Greathelm!
+    // Tall golden wing-crest plume atop helm
+    drawPoly([[44, 6], [52, 6], [58, 22], [38, 22]], '#d9a432');
+    drawPoly([[45, 8], [50, 8], [52, 22], [41, 22]], '#ffe678');
+    // Steel helm body with strong chiaroscuro left-highlight / right-shadow
+    drawPoly([[26, 68], [25, 28], [38, 18], [58, 18], [71, 28], [70, 68], [48, 78]], '#161922');
+    drawPoly([[28, 66], [27, 30], [39, 20], [57, 20], [69, 30], [68, 66], [48, 75]], '#aeb8c9');
+    drawPoly([[29, 65], [28, 31], [39, 21], [48, 21], [48, 74]], '#e4ebf5');
+    drawPoly([[56, 21], [68, 31], [67, 65], [48, 74]], '#6e778a');
+    // Golden brow crown trim & iconic shadowed T-visor with faint holy eye-glint!
+    pxRect(ctx, 27, 34, 42, 4, '#f0c446');
+    pxRect(ctx, 32, 42, 32, 7, '#11141c');
+    pxRect(ctx, 44, 44, 8, 24, '#11141c');
+    pxRect(ctx, 36, 44, 4, 2, '#fff099'); // Calm holy eye gleam inside visor
+    pxRect(ctx, 56, 44, 4, 2, '#d9b85b');
+    // Breather slits on steel cheekplates
+    for (let s = 0; s < 3; s++) {
+      pxRect(ctx, 33, 54 + s * 4, 7, 2, '#2d3340');
+      pxRect(ctx, 56, 54 + s * 4, 7, 2, '#2d3340');
+    }
+  } else {
+    // Royal Hunter: Forest-green hooded cloak, royal gold embroidery, sweeping red-gold plume, bandolier!
+    // Sweeping crimson & gold cap feather plume rising on upper right
+    drawPoly([[56, 26], [74, 8], [84, 14], [78, 26], [62, 34]], '#9e2620');
+    drawPoly([[58, 25], [74, 10], [80, 15], [64, 30]], '#d9483b');
+    drawPoly([[63, 21], [75, 11], [77, 14], [65, 25]], '#f0c446');
+
+    // Deep forest-green draped ranger cloak & shoulders
+    drawPoly([[10, 118], [18, 74], [78, 74], [86, 118]], '#0d1a12');
+    drawPoly([[13, 118], [20, 76], [76, 76], [83, 118]], '#244d30');
+    drawPoly([[15, 118], [22, 78], [46, 78], [44, 118]], '#3c784c'); // Lit left cloak folds
+    // Royal gold cloak lapel trim & clasp
+    drawPoly([[32, 76], [48, 92], [64, 76], [60, 76], [48, 88], [36, 76]], '#deb240');
+    pxRect(ctx, 45, 87, 6, 6, '#f5cc51');
+
+    // Diagonal leather bandolier + brass grapple clasp across chest
+    drawPoly([[20, 82], [29, 79], [72, 118], [60, 118]], '#4a2b16');
+    drawPoly([[22, 82], [27, 80], [66, 118], [61, 118]], '#6e4324');
+    pxRect(ctx, 38, 94, 7, 7, '#d9a432');
+    // Steel grappling claw hanging on right shoulder strap
+    pxRect(ctx, 68, 76, 10, 3, '#98a3b8');
+    pxRect(ctx, 72, 72, 3, 11, '#758094');
+
+    // Deep Pointed Forest-Green Ranger Hood framing a half-shadowed keen face
+    drawPoly([[20, 74], [22, 26], [48, 12], [74, 26], [76, 74]], '#0d1a12');
+    drawPoly([[23, 72], [25, 28], [48, 15], [71, 28], [73, 72]], '#275434');
+    drawPoly([[24, 70], [26, 29], [48, 16], [48, 70]], '#407f50'); // Lit left hood fold
+    // Gold embroidery rim tracing the inner hood opening
+    drawPoly([[29, 68], [31, 34], [48, 26], [65, 34], [67, 68], [63, 68], [62, 37], [48, 30], [34, 37], [33, 68]], '#deb240');
+
+    // Half-shadowed keen hunter face inside the hood!
+    drawPoly([[34, 68], [34, 37], [48, 31], [62, 37], [62, 68], [48, 74]], '#161214');
+    drawPoly([[35, 66], [36, 42], [60, 42], [61, 66], [48, 72]], '#c99c74');
+    drawPoly([[35, 66], [36, 42], [48, 42], [48, 72]], '#e0b489'); // Lit left side of face
+    drawPoly([[48, 42], [60, 42], [61, 66], [48, 72]], '#8c6345'); // Deep moody right shadow
+    // Dark shadow cast by hood brow over sharp eyes
+    pxRect(ctx, 35, 41, 26, 7, '#211819');
+    pxRect(ctx, 37, 48, 7, 3, '#171316');
+    pxRect(ctx, 52, 48, 7, 3, '#171316');
+    pxRect(ctx, 39, 48, 2, 2, '#b8ffd0'); // Keen emerald-lit eye glint
+    pxRect(ctx, 54, 48, 2, 2, '#85cc9c');
+    // Nose bridge & determined mouth + subtle cheek scar
+    pxRect(ctx, 47, 49, 2, 8, '#a67754');
+    pxRect(ctx, 43, 61, 10, 2, '#6b4430');
+    pxRect(ctx, 38, 54, 4, 2, '#a86552');
+  }
+
+  // 3. Ornate Dark-Fantasy Iron & Brass Pixel Portrait Frame
+  pxRect(ctx, 0, 0, W, 3, '#121117');
+  pxRect(ctx, 0, H - 3, W, 3, '#121117');
+  pxRect(ctx, 0, 0, 3, H, '#121117');
+  pxRect(ctx, W - 3, 0, 3, H, '#121117');
+
+  pxRect(ctx, 2, 2, W - 4, 2, '#5c5866');
+  pxRect(ctx, 2, H - 4, W - 4, 2, '#3a3742');
+  pxRect(ctx, 2, 2, 2, H - 4, '#5c5866');
+  pxRect(ctx, W - 4, 2, 2, H - 4, '#3a3742');
+
+  // Brass corner flourishes with bright studs
+  const corners = [[2, 2], [W - 9, 2], [2, H - 9], [W - 9, H - 9]];
+  for (const [cx, cy] of corners) {
+    pxRect(ctx, cx, cy, 7, 7, '#a87d28');
+    pxRect(ctx, cx + 1, cy + 1, 5, 5, '#e0b341');
+    pxRect(ctx, cx + 2, cy + 2, 2, 2, '#fff0a3');
+  }
 }
 
 // Backwards-compatible alias

@@ -4,7 +4,7 @@ import {
   getSlimeSpawnerTextures,
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
-} from './sprites.js';
+} from './sprites.js?v=4';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;

@@ -13,7 +13,7 @@ export const BASE_PLAYER_RADIUS = 0.38;
 export const ITEM_META = {
   torch: { id: 'torch', name: 'Torch', sub: 'Bright', netCode: 't' },
   pickaxe: { id: 'pickaxe', name: 'Pickaxe', sub: 'Hold Mine', netCode: 'p' },
-  staff: { id: 'staff', name: 'Fireball', sub: 'Cast Blast', netCode: 'f' },
+  fireball: { id: 'fireball', name: 'Fireball Spell', sub: 'Cast Spell', netCode: 'f' },
   heal: { id: 'heal', name: 'Healing Touch', sub: 'Heal Ally', netCode: 'h' },
   grapple: { id: 'grapple', name: 'Grapple Hook', sub: 'Hold Swing', netCode: 'g' },
 };
@@ -69,7 +69,7 @@ export const CLASS_DEFS = {
     tagline: 'Arcane pyromancer wielding explosive fireballs to reshape caverns and rocket-jump.',
     accentColor: '#7b68ee',
     cloakColor: 0x3b3578,
-    loadout: ['torch', 'staff'],
+    loadout: ['torch', 'fireball'],
     body: {
       scale: 1.0,
       height: BASE_PLAYER_HEIGHT,

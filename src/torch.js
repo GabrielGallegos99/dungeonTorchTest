@@ -8,7 +8,7 @@ import {
   getExplosionSpriteTextures,
   getChipSpriteTexture,
   applyDynamicSpriteLighting,
-} from './sprites.js';
+} from './sprites.js?v=4';
 
 /**
  * 2D DOOM-style billboarding World Torch sprite with animated flame & warm flickering PointLight.

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WALKABLE_NORMAL_Y } from './dungeon.js';
-import { ITEM_META } from './classes.js';
+import { ITEM_META } from './classes.js?v=4';
 
 const GROUND_ACCEL = 18.0;
 const GROUND_FRICTION = 5.0;
@@ -67,11 +67,11 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   torchLight.position.set(0.18, -0.04, -0.20);
   camera.add(torchLight);
 
-  const staffBaseIntensity = 3.2;
-  const staffLight = new THREE.PointLight(0xff5e1f, staffBaseIntensity, 6.0, 2.0);
-  staffLight.position.set(0.0, -0.10, -0.24);
-  staffLight.visible = false;
-  camera.add(staffLight);
+  const fireballBaseIntensity = 3.2;
+  const fireballLight = new THREE.PointLight(0xff5e1f, fireballBaseIntensity, 6.0, 2.0);
+  fireballLight.position.set(0.0, -0.10, -0.24);
+  fireballLight.visible = false;
+  camera.add(fireballLight);
 
   const healBaseIntensity = 2.5;
   const healLight = new THREE.PointLight(0xffe073, healBaseIntensity, 6.5, 1.8);
@@ -130,10 +130,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
         -0.20 + Math.cos(t * 11.2) * 0.014
       );
     }
-    if (staffLight.visible) {
+    if (fireballLight.visible) {
       const pulse = Math.sin(t * 6.5) * 0.12 + Math.sin(t * 15.2) * 0.06;
       const castFlash = castAnim > 0 ? Math.sin(castAnim * Math.PI) * 5.5 : 0;
-      staffLight.intensity = staffBaseIntensity * (1 + pulse) + castFlash;
+      fireballLight.intensity = fireballBaseIntensity * (1 + pulse) + castFlash;
     }
     if (healLight.visible) {
       const pulse = Math.sin(t * 5.2) * 0.12;
@@ -148,7 +148,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       releaseGrapple(true);
     }
     torchLight.visible = active === 'torch';
-    staffLight.visible = active === 'staff';
+    fireballLight.visible = active === 'fireball';
     healLight.visible = active === 'heal';
     callbacks.onInventoryChange?.({
       hasTorch,
@@ -313,7 +313,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       actionCooldown = 0.28;
       syncHeldVisuals();
       callbacks.onThrowTorch?.(spawnOrigin, throwVel);
-    } else if (active === 'staff') {
+    } else if (active === 'fireball') {
       const castVel = aimDir
         .clone()
         .multiplyScalar(13.6)
@@ -757,10 +757,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       torchLight.getWorldPosition(wp);
       return { x: wp.x, y: wp.y, z: wp.z, intensity: torchLight.intensity, distance: 46, decay: 1.05, r: 1.0, g: 0.62, b: 0.30 };
     }
-    if (staffLight.visible) {
+    if (fireballLight.visible) {
       const wp = new THREE.Vector3();
-      staffLight.getWorldPosition(wp);
-      return { x: wp.x, y: wp.y, z: wp.z, intensity: staffLight.intensity, distance: 6.0, decay: 2.0, r: 1.0, g: 0.42, b: 0.16 };
+      fireballLight.getWorldPosition(wp);
+      return { x: wp.x, y: wp.y, z: wp.z, intensity: fireballLight.intensity, distance: 6.0, decay: 2.0, r: 1.0, g: 0.42, b: 0.16 };
     }
     if (healLight.visible) {
       const wp = new THREE.Vector3();
