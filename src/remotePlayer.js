@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { getRemotePlayerTexture, applyDynamicSpriteLighting } from './sprites.js';
+import {
+  getRemotePlayerTexture,
+  applyDynamicSpriteLighting,
+  computeSpriteFacing4,
+} from './sprites.js';
+
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
 
 /**
  * 2D DOOM-style billboarding co-op partner sprite (up to 4 distinct players in a room).
@@ -40,6 +50,8 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
   const lightPhaseOffset = Math.random() * 100;
 
   let targetSpeed = 0;
+  let currentYaw = 0;
+  let targetYaw = 0;
   let heldItem = 't';
   let isDead = false;
   let walkCycle = 0;
@@ -54,12 +66,14 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
 
   function applyNetworkState(state) {
     targetPos.set(state.x, state.y ?? 0, state.z);
+    if (typeof state.yaw === 'number') targetYaw = state.yaw;
     targetSpeed = state.spd || 0;
     isDead = Boolean(state.dead);
     setHeldItem(isDead ? 'n' : (state.it || 't'));
 
     if (!hasInitialState) {
       root.position.copy(targetPos);
+      currentYaw = targetYaw;
       hasInitialState = true;
     }
     root.visible = true;
@@ -74,11 +88,12 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
     hasInitialState = false;
   }
 
-  function update(dt, elapsed) {
+  function update(dt, elapsed, cameraPos = null) {
     if (!root.visible) return;
 
     const smooth = 1 - Math.exp(-15 * dt);
     root.position.lerp(targetPos, smooth);
+    currentYaw = lerpAngle(currentYaw, targetYaw, smooth);
 
     if (swingAnim > 0) swingAnim = Math.max(0, swingAnim - dt * 4.0);
     if (targetSpeed > 0.25 && !isDead) {
@@ -99,7 +114,7 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
       staffLight.intensity = staffBaseIntensity * (1 + pulse);
     }
 
-    // Select crisp pixel-art sprite pose & flame animation frame
+    // Select crisp pixel-art sprite pose, flame frame, & 4-way horizontal facing relative to client
     let pose = 'idle';
     if (isDead) {
       pose = 'dead';
@@ -107,15 +122,17 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
       pose = (Math.floor(walkCycle) & 1) === 0 ? 'walk0' : 'walk1';
     }
 
+    const facing = isDead ? 'front' : computeSpriteFacing4(root.position, currentYaw, cameraPos);
     const animTick = Math.floor(elapsed * 8);
-    const tex = getRemotePlayerTexture(cloakColor, pose, isDead ? 'n' : heldItem, animTick);
+    const tex = getRemotePlayerTexture(cloakColor, pose, isDead ? 'n' : heldItem, animTick, facing);
     if (spriteMat.map !== tex) {
       spriteMat.map = tex;
       spriteMat.needsUpdate = true;
     }
 
-    // Subtle 2D tilt punch when swinging pickaxe or casting
-    spriteMat.rotation = isDead ? 0 : -Math.sin(swingAnim * Math.PI) * 0.14;
+    // Subtle 2D tilt punch when swinging pickaxe or casting (respects left/right profile!)
+    const swingDir = facing === 'left' ? 1 : -1;
+    spriteMat.rotation = isDead ? 0 : swingDir * Math.sin(swingAnim * Math.PI) * 0.14;
   }
 
   function updateLighting(lightSources) {

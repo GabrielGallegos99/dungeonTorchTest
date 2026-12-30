@@ -1146,7 +1146,7 @@ function animate() {
 
     localPlayer.update(dt, elapsed, activeCave);
     for (const rp of remotePlayers.values()) {
-      rp.update(dt, elapsed);
+      rp.update(dt, elapsed, camera.position);
     }
 
     for (const t of droppedTorches.values()) {
@@ -1298,6 +1298,7 @@ function animate() {
       players: allPlayers,
       isAuthority: auth,
       lightSources: activeLights,
+      cameraPos: camera.position,
     });
 
     // Resolve local player 3D collision against every active slime's 3D body shape

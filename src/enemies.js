@@ -3,7 +3,14 @@ import {
   getGreenSlimeTextures,
   getSlimeSpawnerTextures,
   applyDynamicSpriteLighting,
+  computeSpriteFacing4,
 } from './sprites.js';
+
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
 
 // Slime FSM States (synced compactly as 0 / 1 / 2 over network)
 export const SLIME_STATE_CRAWL = 0;
@@ -99,7 +106,7 @@ export function createEnemyManager(scene) {
 
   function createSlimeEntity(id, x, y, z) {
     const mat = new THREE.SpriteMaterial({
-      map: slimeTextures.crawl[0],
+      map: slimeTextures.front.crawl[0],
       transparent: true,
       alphaTest: 0.12,
       fog: true,
@@ -116,6 +123,8 @@ export function createEnemyManager(scene) {
       pos: new THREE.Vector3(x, y, z),
       targetPos: new THREE.Vector3(x, y, z),
       vel: new THREE.Vector3(0, 0, 0),
+      yaw: 0,
+      targetYaw: 0,
       sprite,
       mat,
       radius: SLIME_RADIUS,
@@ -148,7 +157,11 @@ export function createEnemyManager(scene) {
     const sz = spawnerPos.z + Math.sin(angle) * r;
     const s = createSlimeEntity(nextSlimeId++, sx, sy, sz);
     // Cute little pop-out hop when emerging from the spawner!
-    s.vel.set(Math.cos(angle) * 2.1, 3.8, Math.sin(angle) * 2.1);
+    const vx = Math.cos(angle) * 2.1;
+    const vz = Math.sin(angle) * 2.1;
+    s.vel.set(vx, 3.8, vz);
+    s.yaw = Math.atan2(-vx, -vz);
+    s.targetYaw = s.yaw;
     s.grounded = false;
     s.state = SLIME_STATE_JUMP;
     s.stateTimer = 0;
@@ -172,21 +185,23 @@ export function createEnemyManager(scene) {
     return best ? { player: best, dist: Math.sqrt(bestDistSq) } : null;
   }
 
-  function updateSlimeVisual(s, dt, lightSources) {
+  function updateSlimeVisual(s, dt, lightSources, cameraPos) {
     s.animTime += dt;
-    let tex = slimeTextures.crawl[0];
+    const facing = computeSpriteFacing4(s.pos, s.yaw, cameraPos);
+    const dirSet = slimeTextures[facing] || slimeTextures.front;
+    let tex = dirSet.crawl[0];
 
     if (s.state === SLIME_STATE_CRAWL) {
-      const frames = slimeTextures.crawl;
+      const frames = dirSet.crawl;
       const fi = Math.floor(s.animTime * 6.5) % frames.length;
       tex = frames[fi];
     } else if (s.state === SLIME_STATE_PREPARE) {
-      const frames = slimeTextures.prepare;
+      const frames = dirSet.prepare;
       const progress = Math.min(0.999, s.animParam);
       const fi = Math.floor(progress * frames.length);
       tex = frames[fi];
     } else if (s.state === SLIME_STATE_JUMP) {
-      const frames = slimeTextures.jump;
+      const frames = dirSet.jump;
       // animParam encodes jump phase: 0 = ascending, 1 = apex, 2 = descending
       const fi = s.animParam < 0.35 ? 0 : s.animParam < 0.7 ? 1 : 2;
       tex = frames[fi];
@@ -212,7 +227,7 @@ export function createEnemyManager(scene) {
    * - isAuthority === true  (Solo or Host): runs spawner, A* pathfinding, FSM, & 3D physics.
    * - isAuthority === false (Remote Guest): smoothly interpolates synced positions & animates sprites.
    */
-  function update(dt, elapsed, { cave, players, isAuthority, lightSources }) {
+  function update(dt, elapsed, { cave, players, isAuthority, lightSources, cameraPos = null }) {
     // 1. Animate 2D Slime Spawner billboard & pulsing green glow
     if (spawnerSprite && spawnerMat && spawnerLight) {
       const fi = Math.floor(elapsed * 5.0) % spawnerTextures.length;
@@ -452,18 +467,33 @@ export function createEnemyManager(scene) {
           s.vel.z *= 0.35;
         }
 
+        // Smoothly orient slime's horizontal facing yaw toward its aim / movement direction
+        let desiredYaw = s.yaw;
+        if (s.state === SLIME_STATE_PREPARE) {
+          if (Math.hypot(s.jumpDirX, s.jumpDirZ) > 0.1) {
+            desiredYaw = Math.atan2(-s.jumpDirX, -s.jumpDirZ);
+          }
+        } else if (Math.hypot(s.vel.x, s.vel.z) > 0.25) {
+          desiredYaw = Math.atan2(-s.vel.x, -s.vel.z);
+        } else if (horizDist > 0.15) {
+          desiredYaw = Math.atan2(-nx, -nz);
+        }
+        s.yaw = lerpAngle(s.yaw, desiredYaw, 1 - Math.exp(-10 * dt));
+        s.targetYaw = s.yaw;
+
         s.targetPos.copy(s.pos);
-        updateSlimeVisual(s, dt, lightSources);
+        updateSlimeVisual(s, dt, lightSources, cameraPos);
       }
     } else {
-      // Remote Client Mode: smoothly interpolate authoritative host positions & mirror animations
+      // Remote Client Mode: smoothly interpolate authoritative host positions, yaw & animations
       const alpha = 1 - Math.exp(-14 * dt);
       for (const s of slimes.values()) {
         s.pos.lerp(s.targetPos, alpha);
+        s.yaw = lerpAngle(s.yaw, s.targetYaw, alpha);
         if (s.state === SLIME_STATE_PREPARE) {
           s.animParam = Math.min(1, s.animParam + dt / PREPARE_DURATION);
         }
-        updateSlimeVisual(s, dt, lightSources);
+        updateSlimeVisual(s, dt, lightSources, cameraPos);
       }
     }
   }
@@ -505,7 +535,7 @@ export function createEnemyManager(scene) {
 
   /**
    * Compact flat snapshot broadcast by Host at ~12 Hz:
-   * [id, x100, y100, z100, state, animParam100, ...]
+   * [id, x100, y100, z100, state, animParam100, yaw100, ...]
    */
   function getSyncSnapshot() {
     const packed = [];
@@ -516,7 +546,8 @@ export function createEnemyManager(scene) {
         Math.round(s.pos.y * 100),
         Math.round(s.pos.z * 100),
         s.state,
-        Math.round(s.animParam * 100)
+        Math.round(s.animParam * 100),
+        Math.round(s.yaw * 100)
       );
     }
     return packed;
@@ -527,13 +558,14 @@ export function createEnemyManager(scene) {
     const seen = new Set();
     let maxId = nextSlimeId - 1;
 
-    for (let k = 0; k + 5 < packed.length; k += 6) {
+    for (let k = 0; k + 6 < packed.length; k += 7) {
       const id = packed[k];
       const x = packed[k + 1] / 100;
       const y = packed[k + 2] / 100;
       const z = packed[k + 3] / 100;
       const state = packed[k + 4];
       const animParam = packed[k + 5] / 100;
+      const yaw = packed[k + 6] / 100;
 
       seen.add(id);
       if (id > maxId) maxId = id;
@@ -541,10 +573,13 @@ export function createEnemyManager(scene) {
       let s = slimes.get(id);
       if (!s) {
         s = createSlimeEntity(id, x, y, z);
+        s.yaw = yaw;
       }
       s.targetPos.set(x, y, z);
+      s.targetYaw = yaw;
       if (s.pos.distanceToSquared(s.targetPos) > 16) {
         s.pos.copy(s.targetPos);
+        s.yaw = yaw;
       }
       if (s.state !== state) {
         s.state = state;

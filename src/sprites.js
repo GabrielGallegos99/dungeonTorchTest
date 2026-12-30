@@ -449,6 +449,35 @@ function pxRect(ctx, x, y, w, h, color) {
 // 4. PIXEL-ART WORLD SPRITES (Shared cached textures for zero duplication!)
 // ============================================================================
 
+export const SPRITE_DIRECTIONS_4 = ['front', 'right', 'back', 'left'];
+
+/**
+ * Computes which of the 4 horizontal cardinal directions ('front' | 'right' | 'back' | 'left')
+ * an entity is facing RELATIVE to the viewing client's camera position.
+ * Uses only horizontal (XZ) orientation, matching player.js forward = (-sin(yaw), -cos(yaw)).
+ */
+export function computeSpriteFacing4(entityPos, entityYaw, cameraPos) {
+  if (!cameraPos) return 'front';
+  const dx = cameraPos.x - entityPos.x;
+  const dz = cameraPos.z - entityPos.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) return 'front';
+  const tx = dx / len;
+  const tz = dz / len;
+
+  const fx = -Math.sin(entityYaw);
+  const fz = -Math.cos(entityYaw);
+
+  // dotFront > 0 => facing viewer; dotRight > 0 => facing viewer's screen-right
+  const dotFront = fx * tx + fz * tz;
+  const dotRight = fx * tz - fz * tx;
+
+  if (Math.abs(dotFront) >= Math.abs(dotRight)) {
+    return dotFront >= 0 ? 'front' : 'back';
+  }
+  return dotRight >= 0 ? 'right' : 'left';
+}
+
 let _worldTorchFrames = null;
 let _fireballFrames = null;
 let _chestTexture = null;
@@ -703,19 +732,41 @@ export function getChipSpriteTexture(colorHex) {
 }
 
 /**
- * Pixel-art DOOM-style hooded co-op explorer sprites (cached by cloakColor + pose + heldItem).
- * Poses: 'idle', 'walk0', 'walk1', 'dead'
- * Items: 't' (torch), 'f' (fireball), 'p' (pickaxe), 'n' (none)
+ * Pixel-art DOOM-style 4-directional hooded co-op explorer sprites.
+ * Poses:      'idle', 'walk0', 'walk1', 'dead'
+ * Items:      't' (torch), 'f' (fireball), 'p' (pickaxe), 'n' (none)
+ * Directions: 'front', 'right', 'back', 'left' (all relative to viewing client)
  */
-export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't', animTick = 0) {
+export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't', animTick = 0, facing = 'front') {
   const flamePhase = (heldItem === 't' || heldItem === 'f') ? (animTick & 1) : 0;
-  const key = `${cloakColor}_${pose}_${heldItem}_${flamePhase}`;
+  const dir = pose === 'dead' ? 'front' : (facing || 'front');
+  const key = `${cloakColor}_${pose}_${heldItem}_${flamePhase}_${dir}`;
   if (_playerTextures.has(key)) return _playerTextures.get(key);
 
   const baseCol = new THREE.Color(cloakColor);
   const cloakHi = baseCol.clone().offsetHSL(0, 0, 0.12).getStyle();
   const cloakMid = baseCol.getStyle();
-  const cloakDark = baseCol.clone().offsetHSL(0, 0, -0.15).getStyle();
+  const cloakDark = baseCol.clone().offsetHSL(0, 0, -0.16).getStyle();
+
+  function drawHeldItemAt(ctx, ix, iy, mirrorX = false) {
+    const s = mirrorX ? -1 : 1;
+    if (heldItem === 't') {
+      pxRect(ctx, ix, iy + 5, 3, 12, '#6e3d21');
+      pxRect(ctx, ix - 1, iy + 4, 5, 2, '#3a3d48');
+      pxRect(ctx, ix - 2 + (flamePhase ? s : 0), iy - 2, 6, 6, '#c42b24');
+      pxRect(ctx, ix - 1, iy, 4, 4, '#f58426');
+      pxRect(ctx, ix, iy + 1, 2, 2, '#fff078');
+    } else if (heldItem === 'f') {
+      pxRect(ctx, ix - 2, iy + 8, 6, 6, '#b8241d');
+      pxRect(ctx, ix - 1 + (flamePhase ? s : 0), iy + 9, 4, 4, '#ff8c24');
+      pxRect(ctx, ix, iy + 10, 2, 2, '#fff394');
+    } else if (heldItem === 'p') {
+      pxRect(ctx, ix, iy + 4, 3, 15, '#6e3d21');
+      pxRect(ctx, ix - 4, iy + 1, 10, 3, '#7b8291');
+      pxRect(ctx, ix - 5, iy + 3, 3, 2, '#5a606e');
+      pxRect(ctx, ix + 4, iy + 3, 3, 2, '#5a606e');
+    }
+  }
 
   const c = makePixelCanvas(32, 48, (ctx) => {
     if (pose === 'dead') {
@@ -734,50 +785,103 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
     // Ground shadow
     pxRect(ctx, 8, 44, 16, 3, 'rgba(6, 6, 10, 0.5)');
 
-    // Boots & legs
-    pxRect(ctx, 10, 35 + (step < 0 ? -1 : 0), 5, 10, '#16141a');
-    pxRect(ctx, 11, 36 + (step < 0 ? -1 : 0), 3, 8, '#382a22');
-    pxRect(ctx, 17, 35 + (step > 0 ? -1 : 0), 5, 10, '#16141a');
-    pxRect(ctx, 18, 36 + (step > 0 ? -1 : 0), 3, 8, '#382a22');
+    if (dir === 'front' || dir === 'back') {
+      // Boots & legs
+      pxRect(ctx, 10, 35 + (step < 0 ? -1 : 0), 5, 10, '#16141a');
+      pxRect(ctx, 11, 36 + (step < 0 ? -1 : 0), 3, 8, '#382a22');
+      pxRect(ctx, 17, 35 + (step > 0 ? -1 : 0), 5, 10, '#16141a');
+      pxRect(ctx, 18, 36 + (step > 0 ? -1 : 0), 3, 8, '#382a22');
 
-    // Cloaked torso (with retro dark outline + bevel highlights)
-    pxRect(ctx, 7, 16 + bob, 18, 21, '#121016');
-    pxRect(ctx, 8, 17 + bob, 16, 19, cloakMid);
-    pxRect(ctx, 8, 17 + bob, 4, 18, cloakHi);
-    pxRect(ctx, 19, 17 + bob, 5, 18, cloakDark);
-    // Belt & buckle
-    pxRect(ctx, 8, 28 + bob, 16, 3, '#3b2516');
-    pxRect(ctx, 14, 28 + bob, 4, 3, '#c89c3b');
+      if (dir === 'back' && heldItem !== 'n') {
+        // When facing away, draw held item extending subtly out on their right (viewer's right) behind shoulder
+        drawHeldItemAt(ctx, 25, 11 + bob, false);
+      }
 
-    // Hood & head
-    pxRect(ctx, 9, 4 + bob, 14, 14, '#121016');
-    pxRect(ctx, 10, 5 + bob, 12, 12, cloakMid);
-    pxRect(ctx, 10, 5 + bob, 4, 10, cloakHi);
-    // Face & visor slit under hood
-    pxRect(ctx, 12, 9 + bob, 8, 6, '#bda58c');
-    pxRect(ctx, 13, 10 + bob, 6, 2, '#1d2029');
-    pxRect(ctx, 14, 10 + bob, 1, 1, '#f4d9a6');
-    pxRect(ctx, 17, 10 + bob, 1, 1, '#f4d9a6');
+      // Cloaked torso
+      pxRect(ctx, 7, 16 + bob, 18, 21, '#121016');
+      pxRect(ctx, 8, 17 + bob, 16, 19, cloakMid);
+      pxRect(ctx, 8, 17 + bob, 4, 18, cloakHi);
+      pxRect(ctx, 19, 17 + bob, 5, 18, cloakDark);
 
-    // Held item in right hand (viewer's right side)
-    if (heldItem === 't') {
-      // Glowing held torch
-      pxRect(ctx, 25, 15 + bob, 3, 12, '#6e3d21');
-      pxRect(ctx, 24, 14 + bob, 5, 2, '#3a3d48');
-      pxRect(ctx, 23 + flamePhase, 8 + bob, 6, 6, '#c42b24');
-      pxRect(ctx, 24, 10 + bob, 4, 4, '#f58426');
-      pxRect(ctx, 25, 11 + bob, 2, 2, '#fff078');
-    } else if (heldItem === 'f') {
-      // Conjured fireball glow between raised hands
-      pxRect(ctx, 23, 18 + bob, 6, 6, '#b8241d');
-      pxRect(ctx, 24 + flamePhase, 19 + bob, 4, 4, '#ff8c24');
-      pxRect(ctx, 25, 20 + bob, 2, 2, '#fff394');
-    } else if (heldItem === 'p') {
-      // Steel pickaxe held on right side
-      pxRect(ctx, 25, 14 + bob, 3, 15, '#6e3d21');
-      pxRect(ctx, 21, 11 + bob, 10, 3, '#7b8291');
-      pxRect(ctx, 20, 13 + bob, 3, 2, '#5a606e');
-      pxRect(ctx, 29, 13 + bob, 3, 2, '#5a606e');
+      if (dir === 'front') {
+        // Front belt & brass buckle
+        pxRect(ctx, 8, 28 + bob, 16, 3, '#3b2516');
+        pxRect(ctx, 14, 28 + bob, 4, 3, '#c89c3b');
+      } else {
+        // Back cloak drape seam & plain rear belt strap (no buckle, clear back silhouette!)
+        pxRect(ctx, 15, 18 + bob, 2, 18, cloakDark);
+        pxRect(ctx, 8, 28 + bob, 16, 2, '#2d1c10');
+        // Back shoulder cape trim
+        pxRect(ctx, 9, 17 + bob, 14, 4, cloakDark);
+        pxRect(ctx, 10, 17 + bob, 12, 2, cloakHi);
+      }
+
+      // Hood & head
+      pxRect(ctx, 9, 4 + bob, 14, 14, '#121016');
+      pxRect(ctx, 10, 5 + bob, 12, 12, cloakMid);
+      pxRect(ctx, 10, 5 + bob, 4, 10, cloakHi);
+
+      if (dir === 'front') {
+        // Face & glowing visor eyes staring toward viewer
+        pxRect(ctx, 12, 9 + bob, 8, 6, '#bda58c');
+        pxRect(ctx, 13, 10 + bob, 6, 2, '#1d2029');
+        pxRect(ctx, 14, 10 + bob, 1, 1, '#f4d9a6');
+        pxRect(ctx, 17, 10 + bob, 1, 1, '#f4d9a6');
+        // Right-hand held item in front (viewer's left side corresponds to entity's right hand!)
+        if (heldItem !== 'n') {
+          drawHeldItemAt(ctx, 4, 10 + bob, true);
+        }
+      } else {
+        // Full back of hood (no face, pointed back fold & shadow crease!)
+        pxRect(ctx, 15, 6 + bob, 2, 10, cloakDark);
+        pxRect(ctx, 11, 14 + bob, 10, 3, cloakDark);
+      }
+    } else {
+      // Side profiles: 'right' (looking toward viewer's right) or 'left' (looking toward viewer's left)
+      const isLeft = dir === 'left';
+      if (isLeft) {
+        ctx.save();
+        ctx.translate(32, 0);
+        ctx.scale(-1, 1);
+      }
+
+      // Side-profile striding legs (front foot steps right, back foot trails left)
+      const frontLegX = 15 + step * 3;
+      const backLegX = 12 - step * 3;
+      pxRect(ctx, backLegX, 35, 5, 10, '#16141a');
+      pxRect(ctx, backLegX + 1, 36, 3, 8, '#2b2019');
+      pxRect(ctx, frontLegX, 35, 5, 10, '#16141a');
+      pxRect(ctx, frontLegX + 1, 36, 3, 8, '#423228');
+
+      // Side-profile cloaked torso (trailing cloak slightly toward back/left)
+      pxRect(ctx, 8, 16 + bob, 14, 21, '#121016');
+      pxRect(ctx, 9, 17 + bob, 12, 19, cloakMid);
+      pxRect(ctx, 9, 17 + bob, 4, 18, cloakDark);
+      pxRect(ctx, 17, 17 + bob, 4, 18, cloakHi);
+      // Side belt & buckle peeking on the front (right) edge
+      pxRect(ctx, 9, 28 + bob, 12, 3, '#3b2516');
+      pxRect(ctx, 19, 28 + bob, 2, 3, '#c89c3b');
+
+      // Side-profile hood facing RIGHT (hood tail at back-left, face opening on right edge!)
+      pxRect(ctx, 8, 4 + bob, 14, 14, '#121016');
+      pxRect(ctx, 9, 5 + bob, 12, 12, cloakMid);
+      pxRect(ctx, 9, 5 + bob, 4, 10, cloakDark);
+      pxRect(ctx, 15, 5 + bob, 5, 4, cloakHi);
+      // Profile face & single bright eye looking RIGHT
+      pxRect(ctx, 16, 9 + bob, 5, 6, '#bda58c');
+      pxRect(ctx, 18, 10 + bob, 3, 2, '#1d2029');
+      pxRect(ctx, 19, 10 + bob, 1, 1, '#f4d9a6');
+
+      // Extended arm & held item reaching forward toward the RIGHT!
+      pxRect(ctx, 17, 20 + bob, 7, 4, '#121016');
+      pxRect(ctx, 17, 21 + bob, 6, 2, cloakHi);
+      if (heldItem !== 'n') {
+        drawHeldItemAt(ctx, 24, 10 + bob, false);
+      }
+
+      if (isLeft) {
+        ctx.restore();
+      }
     }
   });
 
@@ -787,15 +891,16 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
 }
 
 /**
- * Pixel-art Green Slime 2D sprite animation sets (32x32, crisp retro outline & jelly sheen):
- *  - crawl:   4 frames (inching squish-and-glide)
- *  - prepare: 3 frames (coiling flat squash telegraph before leaping)
- *  - jump:    3 frames (ascent stretch, apex hover, descent brace)
+ * Pixel-art 4-Directional Green Slime 2D sprite animation sets (32x32, crisp retro outline & jelly sheen):
+ *  - Each direction ('front', 'right', 'back', 'left') has:
+ *      - crawl:   4 frames (inching squish-and-glide)
+ *      - prepare: 3 frames (coiling flat squash telegraph before leaping)
+ *      - jump:    3 frames (ascent stretch, apex hover, descent brace)
  */
 export function getGreenSlimeTextures() {
   if (_slimeFrames) return _slimeFrames;
 
-  function drawSlimeFrame(rx, ry, cy, opts = {}) {
+  function drawSlimeFrame(rx, ry, cy, facing, opts = {}) {
     const {
       eyeSquint = false,
       brightCore = false,
@@ -805,7 +910,15 @@ export function getGreenSlimeTextures() {
     } = opts;
 
     const c = makePixelCanvas(32, 32, (ctx) => {
-      const cx = 16 + jitterX;
+      const isLeft = facing === 'left';
+      if (isLeft) {
+        ctx.save();
+        ctx.translate(32, 0);
+        ctx.scale(-1, 1);
+      }
+
+      const sideLean = (facing === 'right' || facing === 'left') ? 1.2 : 0;
+      const cx = 16 + jitterX + sideLean;
 
       // Ground contact shadow (shrinks when airborne)
       if (shadowScale > 0.1) {
@@ -817,7 +930,6 @@ export function getGreenSlimeTextures() {
       for (let y = 1; y < 31; y++) {
         for (let x = 1; x < 31; x++) {
           const dx = (x - cx + 0.5) / rx;
-          // Flatter bottom, rounder top dome for authentic slime silhouette
           const dyRaw = y - cy + 0.5;
           const effRy = dyRaw > 0 ? ry * 0.62 : ry;
           const dy = dyRaw / effRy;
@@ -829,7 +941,9 @@ export function getGreenSlimeTextures() {
             ctx.fillStyle = '#0c2411'; // Crisp dark emerald outline
           } else if (dyRaw > effRy * 0.25) {
             ctx.fillStyle = '#1b7a2c'; // Shaded dense jelly base
-          } else if (dx < -0.12 && dy < -0.18 && dist < 0.72) {
+          } else if (facing === 'back' && dy < -0.15 && dist < 0.78) {
+            ctx.fillStyle = brightCore ? '#9bff8f' : '#3fc750'; // Back dome sheen
+          } else if (dx < -0.10 && dy < -0.18 && dist < 0.72) {
             ctx.fillStyle = brightCore ? '#d4ffba' : '#8cff84'; // Glossy specular dome highlight
           } else if (brightCore && dist < 0.55) {
             ctx.fillStyle = '#7bf56e'; // Charged glowing core while coiling to jump
@@ -842,50 +956,74 @@ export function getGreenSlimeTextures() {
         }
       }
 
-      // Specular gleam pixel dot on upper-left brow
-      pxRect(ctx, cx - rx * 0.48, cy - ry * 0.55, 2, 2, '#dcffd1');
+      // Specular gleam pixel dot on upper dome
+      pxRect(ctx, cx - rx * 0.44, cy - ry * 0.55, 2, 2, '#dcffd1');
 
-      // Cute intense retro pixel eyes
       const eyeY = Math.round(cy - ry * 0.14);
-      const eyeSep = Math.max(3, Math.round(rx * 0.34));
       const eyeH = eyeSquint ? 2 : 3;
-      pxRect(ctx, cx - eyeSep - 1, eyeY, 2, eyeH, '#09170c');
-      pxRect(ctx, cx + eyeSep - 1, eyeY, 2, eyeH, '#09170c');
-      // Tiny white eye glint
-      pxRect(ctx, cx - eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
-      pxRect(ctx, cx + eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
 
-      // Trailing ooze droplets when leaping or inching
+      if (facing === 'front') {
+        // Both eyes centered symmetrically facing straight at the player
+        const eyeSep = Math.max(3, Math.round(rx * 0.34));
+        pxRect(ctx, cx - eyeSep - 1, eyeY, 2, eyeH, '#09170c');
+        pxRect(ctx, cx + eyeSep - 1, eyeY, 2, eyeH, '#09170c');
+        pxRect(ctx, cx - eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
+        pxRect(ctx, cx + eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
+      } else if (facing === 'right' || facing === 'left') {
+        // Side-profile eyes shifted decisively toward the facing direction (right before mirror!)
+        const leadEyeX = Math.round(cx + rx * 0.44);
+        const trailEyeX = Math.round(cx + rx * 0.08);
+        pxRect(ctx, trailEyeX, eyeY, 2, eyeH, '#09170c');
+        pxRect(ctx, trailEyeX + 1, eyeY, 1, 1, '#e8ffe4');
+        pxRect(ctx, leadEyeX, eyeY, 2, eyeH, '#09170c');
+        pxRect(ctx, leadEyeX + 1, eyeY, 1, 1, '#e8ffe4');
+      } else {
+        // 'back': NO eyes! Show translucent inner back ridge & glowing trapped ooze bubbles
+        pxRect(ctx, cx - 3, cy - ry * 0.25, 2, 2, '#1f8a33');
+        pxRect(ctx, cx + 2, cy - ry * 0.10, 2, 2, '#1f8a33');
+        pxRect(ctx, cx - 1, cy - ry * 0.45, 2, 1, '#a6ff9e');
+      }
+
+      // Trailing ooze droplets (for side profiles, trail behind the slime on its rear edge!)
       if (trailDrop) {
-        pxRect(ctx, cx - 4, Math.min(29, cy + ry * 0.75), 2, 2, '#2db042');
-        pxRect(ctx, cx + 3, Math.min(30, cy + ry * 0.85), 2, 2, '#4ad457');
+        if (facing === 'right' || facing === 'left') {
+          pxRect(ctx, cx - rx - 2, Math.min(28, cy + ry * 0.35), 2, 2, '#2db042');
+          pxRect(ctx, cx - rx - 4, Math.min(29, cy + ry * 0.55), 2, 2, '#4ad457');
+        } else {
+          pxRect(ctx, cx - 4, Math.min(29, cy + ry * 0.75), 2, 2, '#2db042');
+          pxRect(ctx, cx + 3, Math.min(30, cy + ry * 0.85), 2, 2, '#4ad457');
+        }
+      }
+
+      if (isLeft) {
+        ctx.restore();
       }
     });
 
     return canvasToSpriteTexture(c);
   }
 
-  _slimeFrames = {
-    crawl: [
-      drawSlimeFrame(10.0, 9.2, 23.0, { shadowScale: 1.0 }),
-      drawSlimeFrame(11.6, 7.6, 24.0, { shadowScale: 1.1, trailDrop: true }),
-      drawSlimeFrame(8.8, 10.6, 22.0, { shadowScale: 0.92 }),
-      drawSlimeFrame(10.6, 8.6, 23.4, { shadowScale: 1.02 }),
-    ],
-    prepare: [
-      drawSlimeFrame(11.4, 7.6, 24.0, { eyeSquint: true, shadowScale: 1.1 }),
-      drawSlimeFrame(12.6, 6.2, 25.0, { eyeSquint: true, brightCore: true, jitterX: -1, shadowScale: 1.18 }),
-      drawSlimeFrame(13.4, 5.2, 25.8, { eyeSquint: true, brightCore: true, jitterX: 1, shadowScale: 1.24 }),
-    ],
-    jump: [
-      // Ascent: stretched tall launching up
-      drawSlimeFrame(7.8, 12.6, 16.5, { trailDrop: true, brightCore: true, shadowScale: 0.45 }),
-      // Apex: buoyant mid-air blob
-      drawSlimeFrame(9.4, 9.8, 15.0, { shadowScale: 0.35 }),
-      // Descent: bracing wide for impact
-      drawSlimeFrame(11.2, 8.2, 19.0, { eyeSquint: true, shadowScale: 0.65 }),
-    ],
-  };
+  _slimeFrames = {};
+  for (const dir of SPRITE_DIRECTIONS_4) {
+    _slimeFrames[dir] = {
+      crawl: [
+        drawSlimeFrame(10.0, 9.2, 23.0, dir, { shadowScale: 1.0 }),
+        drawSlimeFrame(11.6, 7.6, 24.0, dir, { shadowScale: 1.1, trailDrop: true }),
+        drawSlimeFrame(8.8, 10.6, 22.0, dir, { shadowScale: 0.92 }),
+        drawSlimeFrame(10.6, 8.6, 23.4, dir, { shadowScale: 1.02 }),
+      ],
+      prepare: [
+        drawSlimeFrame(11.4, 7.6, 24.0, dir, { eyeSquint: true, shadowScale: 1.1 }),
+        drawSlimeFrame(12.6, 6.2, 25.0, dir, { eyeSquint: true, brightCore: true, jitterX: -1, shadowScale: 1.18 }),
+        drawSlimeFrame(13.4, 5.2, 25.8, dir, { eyeSquint: true, brightCore: true, jitterX: 1, shadowScale: 1.24 }),
+      ],
+      jump: [
+        drawSlimeFrame(7.8, 12.6, 16.5, dir, { trailDrop: true, brightCore: true, shadowScale: 0.45 }),
+        drawSlimeFrame(9.4, 9.8, 15.0, dir, { shadowScale: 0.35 }),
+        drawSlimeFrame(11.2, 8.2, 19.0, dir, { eyeSquint: true, shadowScale: 0.65 }),
+      ],
+    };
+  }
 
   return _slimeFrames;
 }
