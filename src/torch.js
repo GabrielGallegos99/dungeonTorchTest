@@ -3,6 +3,8 @@ import {
   getWorldTorchTextures,
   getFireballTextures,
   getClosedChestTexture,
+  getGrappleHookTexture,
+  getHealSparkTexture,
   getExplosionSpriteTextures,
   getChipSpriteTexture,
   applyDynamicSpriteLighting,
@@ -216,6 +218,136 @@ export function createHitChipsEffect(scene, x, y, z, count = 10, colorHex = 0x5c
 }
 
 /**
+ * 2D billboard Grappling Hook claw sprite + taut 3D rope line connecting player hand to hook anchor.
+ */
+export function createGrappleVisual(scene) {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const hookMat = new THREE.SpriteMaterial({
+    map: getGrappleHookTexture(),
+    transparent: true,
+    alphaTest: 0.1,
+    fog: true,
+  });
+  const hookSprite = new THREE.Sprite(hookMat);
+  hookSprite.scale.set(0.46, 0.46, 1);
+  group.add(hookSprite);
+
+  const ropePos = new Float32Array(6);
+  const ropeGeo = new THREE.BufferGeometry();
+  ropeGeo.setAttribute('position', new THREE.BufferAttribute(ropePos, 3));
+  const ropeMat = new THREE.LineBasicMaterial({
+    color: 0xa67c4e,
+    fog: true,
+  });
+  const ropeLine = new THREE.Line(ropeGeo, ropeMat);
+  ropeLine.frustumCulled = false;
+  group.add(ropeLine);
+
+  scene.add(group);
+
+  function setEndpoints(startPos, hookPos, active) {
+    group.visible = Boolean(active);
+    if (!active) return;
+    hookSprite.position.copy(hookPos);
+    ropePos[0] = startPos.x;
+    ropePos[1] = startPos.y;
+    ropePos[2] = startPos.z;
+    ropePos[3] = hookPos.x;
+    ropePos[4] = hookPos.y;
+    ropePos[5] = hookPos.z;
+    ropeGeo.attributes.position.needsUpdate = true;
+  }
+
+  function updateLighting(lightSources) {
+    if (!group.visible) return;
+    applyDynamicSpriteLighting(hookMat, hookSprite.position, lightSources);
+  }
+
+  function dispose() {
+    scene.remove(group);
+    hookMat.dispose();
+    ropeGeo.dispose();
+    ropeMat.dispose();
+  }
+
+  return { group, setEndpoints, updateLighting, dispose };
+}
+
+/**
+ * Warm golden 2D pixel sparkle burst + brief holy glow around a healed player.
+ */
+export function createHealEffect(scene, x, y, z) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const glow = new THREE.PointLight(0xffe073, 14, 10, 1.6);
+  glow.position.set(x, y + 0.9, z);
+  group.add(glow);
+
+  const tex = getHealSparkTexture();
+  const particles = [];
+  for (let i = 0; i < 14; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      alphaTest: 0.1,
+      fog: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const ang = (i / 14) * Math.PI * 2 + Math.random() * 0.4;
+    const rad = 0.25 + Math.random() * 0.45;
+    sprite.position.set(
+      x + Math.cos(ang) * rad,
+      y + 0.2 + Math.random() * 1.1,
+      z + Math.sin(ang) * rad
+    );
+    const scale = 0.18 + Math.random() * 0.16;
+    sprite.scale.set(scale, scale, 1);
+    group.add(sprite);
+    particles.push({
+      sprite,
+      mat,
+      vy: 1.1 + Math.random() * 1.2,
+      swirl: ang,
+      rad,
+      life: 0.65 + Math.random() * 0.35,
+      baseScale: scale,
+    });
+  }
+
+  let age = 0;
+  function update(dt) {
+    age += dt;
+    glow.intensity = 14 * Math.max(0, 1 - age / 0.55);
+
+    for (const p of particles) {
+      if (age >= p.life) {
+        p.sprite.visible = false;
+        continue;
+      }
+      p.swirl += dt * 3.0;
+      p.sprite.position.x = x + Math.cos(p.swirl) * p.rad;
+      p.sprite.position.z = z + Math.sin(p.swirl) * p.rad;
+      p.sprite.position.y += p.vy * dt;
+      const s = p.baseScale * Math.max(0.08, 1 - age / p.life);
+      p.sprite.scale.set(s, s, 1);
+    }
+
+    if (age >= 1.05) {
+      scene.remove(group);
+      for (const p of particles) p.mat.dispose();
+      return false;
+    }
+    return true;
+  }
+
+  return { update };
+}
+
+/**
  * 2D pixel-art explosion flash + animated billboard firebursts & rock debris sprites.
  */
 export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
@@ -330,6 +462,136 @@ export function createExplosionEffect(scene, x, y, z, destroyedCoords = []) {
     }
 
     if (age >= maxAge) {
+      scene.remove(group);
+      for (const p of particles) p.mat.dispose();
+      return false;
+    }
+    return true;
+  }
+
+  return { update };
+}
+
+/**
+ * 2D billboard Grappling Hook claw sprite + taut 3D rope line connecting player hand to hook anchor.
+ */
+export function createGrappleVisual(scene) {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const hookMat = new THREE.SpriteMaterial({
+    map: getGrappleHookTexture(),
+    transparent: true,
+    alphaTest: 0.1,
+    fog: true,
+  });
+  const hookSprite = new THREE.Sprite(hookMat);
+  hookSprite.scale.set(0.46, 0.46, 1);
+  group.add(hookSprite);
+
+  const ropePos = new Float32Array(6);
+  const ropeGeo = new THREE.BufferGeometry();
+  ropeGeo.setAttribute('position', new THREE.BufferAttribute(ropePos, 3));
+  const ropeMat = new THREE.LineBasicMaterial({
+    color: 0xa67c4e,
+    fog: true,
+  });
+  const ropeLine = new THREE.Line(ropeGeo, ropeMat);
+  ropeLine.frustumCulled = false;
+  group.add(ropeLine);
+
+  scene.add(group);
+
+  function setEndpoints(startPos, hookPos, active) {
+    group.visible = Boolean(active);
+    if (!active) return;
+    hookSprite.position.copy(hookPos);
+    ropePos[0] = startPos.x;
+    ropePos[1] = startPos.y;
+    ropePos[2] = startPos.z;
+    ropePos[3] = hookPos.x;
+    ropePos[4] = hookPos.y;
+    ropePos[5] = hookPos.z;
+    ropeGeo.attributes.position.needsUpdate = true;
+  }
+
+  function updateLighting(lightSources) {
+    if (!group.visible) return;
+    applyDynamicSpriteLighting(hookMat, hookSprite.position, lightSources);
+  }
+
+  function dispose() {
+    scene.remove(group);
+    hookMat.dispose();
+    ropeGeo.dispose();
+    ropeMat.dispose();
+  }
+
+  return { group, setEndpoints, updateLighting, dispose };
+}
+
+/**
+ * Warm golden 2D pixel sparkle burst + brief holy glow around a healed player.
+ */
+export function createHealEffect(scene, x, y, z) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const glow = new THREE.PointLight(0xffe073, 14, 10, 1.6);
+  glow.position.set(x, y + 0.9, z);
+  group.add(glow);
+
+  const tex = getHealSparkTexture();
+  const particles = [];
+  for (let i = 0; i < 14; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      alphaTest: 0.1,
+      fog: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const ang = (i / 14) * Math.PI * 2 + Math.random() * 0.4;
+    const rad = 0.25 + Math.random() * 0.45;
+    sprite.position.set(
+      x + Math.cos(ang) * rad,
+      y + 0.2 + Math.random() * 1.1,
+      z + Math.sin(ang) * rad
+    );
+    const scale = 0.18 + Math.random() * 0.16;
+    sprite.scale.set(scale, scale, 1);
+    group.add(sprite);
+    particles.push({
+      sprite,
+      mat,
+      vy: 1.1 + Math.random() * 1.2,
+      swirl: ang,
+      rad,
+      life: 0.65 + Math.random() * 0.35,
+      baseScale: scale,
+    });
+  }
+
+  let age = 0;
+  function update(dt) {
+    age += dt;
+    glow.intensity = 14 * Math.max(0, 1 - age / 0.55);
+
+    for (const p of particles) {
+      if (age >= p.life) {
+        p.sprite.visible = false;
+        continue;
+      }
+      p.swirl += dt * 3.0;
+      p.sprite.position.x = x + Math.cos(p.swirl) * p.rad;
+      p.sprite.position.z = z + Math.sin(p.swirl) * p.rad;
+      p.sprite.position.y += p.vy * dt;
+      const s = p.baseScale * Math.max(0.08, 1 - age / p.life);
+      p.sprite.scale.set(s, s, 1);
+    }
+
+    if (age >= 1.05) {
       scene.remove(group);
       for (const p of particles) p.mat.dispose();
       return false;

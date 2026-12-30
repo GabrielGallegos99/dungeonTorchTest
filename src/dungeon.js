@@ -2113,15 +2113,15 @@ export function generateCave(seedString) {
   const _sc = new THREE.Vector3();
   const VISUAL_MARGIN = 0.0;
 
-  function hasWalkableSupport(pos) {
+  function hasWalkableSupport(pos, radius = 0.38) {
     for (let i = 0; i < chests.length; i++) {
       const c = chests[i];
       const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
-      if (dXZ <= c.radius + 0.38 && Math.abs(pos.y - (c.pos.y + c.height)) < 0.14) {
+      if (dXZ <= c.radius + radius && Math.abs(pos.y - (c.pos.y + c.height)) < 0.14) {
         return true;
       }
     }
-    const footR = 0.38;
+    const footR = radius;
     sampleCollisionNormal(pos.x, pos.y + footR, pos.z, _n);
     if (_n.y < WALKABLE_NORMAL_Y) return false;
     const d = sampleCollisionDensity(
@@ -2136,21 +2136,22 @@ export function generateCave(seedString) {
   const JUMP_OFFSETS = [
     [0, 0], [0.28, 0], [-0.28, 0], [0, 0.28], [0, -0.28],
   ];
-  function canJumpOffTerrain(pos) {
+  function canJumpOffTerrain(pos, radius = 0.38) {
     for (let i = 0; i < chests.length; i++) {
       const c = chests[i];
       const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
       const topY = c.pos.y + c.height;
-      if (dXZ <= c.radius + 0.38 && pos.y >= topY - 0.15 && pos.y <= topY + 0.44) {
+      if (dXZ <= c.radius + radius && pos.y >= topY - 0.15 && pos.y <= topY + 0.44) {
         return true;
       }
     }
     const maxProbeDepth = 0.44;
     const step = 0.07;
+    const scale = radius / 0.38;
 
     for (let p = 0; p < JUMP_OFFSETS.length; p++) {
-      const px = pos.x + JUMP_OFFSETS[p][0];
-      const pz = pos.z + JUMP_OFFSETS[p][1];
+      const px = pos.x + JUMP_OFFSETS[p][0] * scale;
+      const pz = pos.z + JUMP_OFFSETS[p][1] * scale;
 
       for (let depth = 0.0; depth <= maxProbeDepth; depth += step) {
         const py = pos.y - depth;
@@ -2164,14 +2165,22 @@ export function generateCave(seedString) {
     return false;
   }
 
-  function resolvePlayerCapsule(pos, vel, wasGrounded) {
+  function resolvePlayerCapsule(pos, vel, wasGrounded, radius = 0.38, height = 1.68) {
     let grounded = false;
     let groundNormalY = 1.0;
 
-    const upperSpheres = [
-      { yOff: 0.92, r: 0.41 },
-      { yOff: 1.50, r: 0.44 },
-    ];
+    // Class-scaled upper collision spheres:
+    //  - Dwarf (r=0.27, h=0.84): 1 tight head sphere at 0.57m (fits into small nooks!)
+    //  - Standard (r=0.38, h=1.68): mid at 0.92m + head at 1.30m
+    //  - Paladin (r=0.42, h=1.98): mid at 1.04m + head at 1.56m
+    const upperSpheres = [];
+    const headY = Math.max(radius + 0.14, height - radius);
+    const headR = radius + 0.02;
+    if (height >= 1.35) {
+      upperSpheres.push({ yOff: (radius + headY) * 0.52, r: radius + 0.02 });
+    }
+    upperSpheres.push({ yOff: headY, r: headR });
+
     for (let iter = 0; iter < 4; iter++) {
       for (const s of upperSpheres) {
         _sc.set(pos.x, pos.y + s.yOff, pos.z);
@@ -2190,7 +2199,7 @@ export function generateCave(seedString) {
       }
     }
 
-    const footR = 0.38;
+    const footR = radius;
     for (let iter = 0; iter < 4; iter++) {
       _sc.set(pos.x, pos.y + footR, pos.z);
       sampleCollisionNormal(_sc.x, _sc.y, _sc.z, _n);
@@ -2248,8 +2257,8 @@ export function generateCave(seedString) {
       }
     }
 
-    // 3D solid collision against POI Closed Chests (players walk around or jump onto chests!)
-    const playerR = 0.38;
+    // 3D solid collision against POI Closed Chests (scales to player class height & radius!)
+    const playerR = radius;
     for (let i = 0; i < chests.length; i++) {
       const c = chests[i];
       const dx = pos.x - c.pos.x;
@@ -2264,7 +2273,7 @@ export function generateCave(seedString) {
         vel.y = 0;
         grounded = true;
         groundNormalY = 1.0;
-      } else if (pos.y < topY - 0.22 && pos.y + 1.65 > c.pos.y) {
+      } else if (pos.y < topY - 0.22 && pos.y + height > c.pos.y) {
         const d = Math.sqrt(d2);
         const nx = d > 1e-4 ? dx / d : 1;
         const nz = d > 1e-4 ? dz / d : 0;
@@ -2769,6 +2778,43 @@ export function generateCave(seedString) {
     return false;
   }
 
+  /**
+   * Fast straight-line terrain raycast for Royal Hunter's Grappling Hook latch detection.
+   */
+  function raycastTerrainHit(origin, dir, maxDist = 26.0) {
+    const step = 0.18;
+    let px = origin.x;
+    let py = origin.y;
+    let pz = origin.z;
+    for (let d = 0.45; d <= maxDist; d += step) {
+      const nx = origin.x + dir.x * d;
+      const ny = origin.y + dir.y * d;
+      const nz = origin.z + dir.z * d;
+      if (sampleDensity(nx, ny, nz) > 0.0) {
+        // Refine contact point with 5 binary-search steps
+        let lo = d - step;
+        let hi = d;
+        for (let b = 0; b < 5; b++) {
+          const mid = (lo + hi) * 0.5;
+          if (sampleDensity(origin.x + dir.x * mid, origin.y + dir.y * mid, origin.z + dir.z * mid) > 0.0) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        const hitPos = new THREE.Vector3(
+          origin.x + dir.x * lo,
+          origin.y + dir.y * lo,
+          origin.z + dir.z * lo
+        );
+        const normal = sampleAirNormal(hitPos.x, hitPos.y, hitPos.z);
+        return { pos: hitPos, normal, dist: lo };
+      }
+      px = nx; py = ny; pz = nz;
+    }
+    return null;
+  }
+
   return {
     mesh: group,
     spawnPoints,
@@ -2780,6 +2826,7 @@ export function generateCave(seedString) {
     getCellsSurfaceHighlight,
     getMaterialUnderfoot,
     raycastMineCone,
+    raycastTerrainHit,
     mineVoxels,
     carveSphere,
     applyVoxelDeltas,

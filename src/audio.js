@@ -27,7 +27,7 @@ export function createSoundEngine() {
       }
     }
     if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      ctx.resume().catch(() => { });
     }
     return ctx;
   }
@@ -228,6 +228,39 @@ export function createSoundEngine() {
     playNoiseBurst({ duration: 0.08, filterType: 'bandpass', freqStart: 780 * p, freqEnd: 320 * p, q: 1.4, gain: 0.22 });
   }
 
+  /**
+   * Short gentle ascending golden chime for Holy Paladin's Healing Touch.
+   */
+  function playHeal(dist = 0) {
+    const atten = distanceAtten(dist, 20);
+    if (atten <= 0.02) return;
+    const p = randPitch(0.03);
+    playTone({ type: 'sine', freqStart: 520 * p, freqEnd: 660 * p, duration: 0.14, gain: 0.22 * atten });
+    playTone({ type: 'triangle', freqStart: 780 * p, freqEnd: 1040 * p, duration: 0.20, gain: 0.15 * atten, delay: 0.05 });
+  }
+
+  /**
+   * Crisp whip-zip snap when Royal Hunter fires the Grappling Hook.
+   */
+  function playGrappleShoot(dist = 0) {
+    const atten = distanceAtten(dist, 26);
+    if (atten <= 0.02) return;
+    const p = randPitch(0.07);
+    playNoiseBurst({ duration: 0.09, filterType: 'bandpass', freqStart: 1900 * p, freqEnd: 950 * p, q: 1.5, gain: 0.22 * atten });
+    playTone({ type: 'triangle', freqStart: 420 * p, freqEnd: 880 * p, duration: 0.08, gain: 0.18 * atten });
+  }
+
+  /**
+   * Sharp metallic piton clink when Grappling Hook latches into terrain.
+   */
+  function playGrappleLatch(dist = 0) {
+    const atten = distanceAtten(dist, 28);
+    if (atten <= 0.02) return;
+    const p = randPitch(0.06);
+    playTone({ type: 'triangle', freqStart: 1480 * p, freqEnd: 960 * p, duration: 0.08, gain: 0.24 * atten });
+    playNoiseBurst({ duration: 0.045, filterType: 'highpass', freqStart: 2200 * p, freqEnd: 1400 * p, q: 1.2, gain: 0.16 * atten });
+  }
+
   return {
     playFootstep,
     playJump,
@@ -236,5 +269,8 @@ export function createSoundEngine() {
     playFireballExplosion,
     playFallDamage,
     playGenericDamage,
+    playHeal,
+    playGrappleShoot,
+    playGrappleLatch,
   };
 }

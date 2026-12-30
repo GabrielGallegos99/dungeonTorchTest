@@ -18,16 +18,17 @@
 <body>
   <canvas id="game-canvas"></canvas>
 
-  <!-- Client-side 2D retro first-person item sprite overlay (Aseprite GIFs) -->
+  <!-- Client-side 2D retro first-person item sprite overlay -->
   <canvas id="viewmodel-canvas" class="hidden" width="200" height="125"></canvas>
 
-  <!-- Subtle brief red edge vignette on taking damage -->
+  <!-- Subtle brief edge vignette on taking damage or receiving healing -->
   <div id="damage-flash"></div>
+  <div id="heal-flash"></div>
 
   <!-- Minimal center reticle when pointer locked -->
   <div id="crosshair" class="hidden"></div>
 
-  <!-- Minimal pickup prompt when near a dropped torch -->
+  <!-- Minimal pickup / action prompt -->
   <div id="pickup-prompt" class="hidden">[E] Pick up Torch</div>
 
   <!-- Compact Health Bar tucked right above hotbar -->
@@ -38,24 +39,8 @@
     <span id="health-value">100</span>
   </div>
 
-  <!-- Minimal 3-slot item hotbar -->
-  <div id="hotbar" class="hidden">
-    <div id="slot-torch" class="slot active">
-      <span class="slot-key">1</span>
-      <span class="slot-name">Torch</span>
-      <span id="slot-torch-sub" class="slot-sub">Bright</span>
-    </div>
-    <div id="slot-staff" class="slot">
-      <span class="slot-key">2</span>
-      <span class="slot-name">Fire Staff</span>
-      <span class="slot-sub">Fireball</span>
-    </div>
-    <div id="slot-pickaxe" class="slot">
-      <span class="slot-key">3</span>
-      <span class="slot-name">Pickaxe</span>
-      <span class="slot-sub">Hold Mine</span>
-    </div>
-  </div>
+  <!-- Dynamic Class Loadout Hotbar (populated from active CharacterSheet) -->
+  <div id="hotbar" class="hidden"></div>
 
   <!-- Minimal top-left HUD once inside a cave -->
   <div id="hud" class="hidden">
@@ -69,6 +54,8 @@
       <span id="hud-status-dot" class="dot waiting"></span>
       <span id="hud-status-text">Waiting for 2nd player...</span>
       <span class="hud-sep">•</span>
+      <span id="hud-class-text">Class: --</span>
+      <span class="hud-sep">•</span>
       <span id="hud-seed-text">Seed: --</span>
       <span class="hud-sep">•</span>
       <span id="hud-pixel-text">Pixel: 3x</span>
@@ -81,9 +68,9 @@
       <h2>Click Anywhere to Explore</h2>
       <p class="controls-hint">
         <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;•&nbsp;
-        <kbd>Space</kbd> Jump &nbsp;•&nbsp;
-        <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch<br />
-        <kbd>LMB</kbd> Throw / Cast / Hold Mine &nbsp;•&nbsp;
+        <kbd>Space</kbd> Jump / Vault &nbsp;•&nbsp;
+        <kbd>1</kbd><kbd>2</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch<br />
+        <kbd>LMB</kbd> Use / Hold Mine / Hold Grapple &nbsp;•&nbsp;
         <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch &nbsp;•&nbsp;
         <kbd>[</kbd><kbd>]</kbd> Pixelate &nbsp;•&nbsp;
         <kbd>Esc</kbd> Cursor
@@ -111,6 +98,19 @@
       <div class="button-row">
         <button id="btn-respawn" class="primary-btn" type="button">Respawn at Start</button>
         <button id="btn-death-leave" class="ghost-btn" type="button">Leave Cave</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Choose Your Class Modal (shown whenever creating or joining a cave) -->
+  <div id="class-overlay" class="overlay hidden">
+    <div class="panel panel-classes">
+      <h2>Choose Your Class</h2>
+      <p id="class-room-subtitle" class="subtitle">Select a delver before entering the cave</p>
+      <div id="class-grid" class="class-grid"></div>
+      <div class="button-row">
+        <button id="btn-class-back" class="ghost-btn" type="button">Back</button>
+        <button id="btn-class-confirm" class="primary-btn" type="button">Enter Cave</button>
       </div>
     </div>
   </div>

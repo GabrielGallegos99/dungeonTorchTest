@@ -272,6 +272,8 @@ export function createViewmodelOverlay(canvasEl) {
     torch: null,
     staff: null,
     pickaxe: null,
+    heal: buildHealingTouchOverlayFrames(),
+    grapple: buildGrappleHookOverlayFrames(),
   };
 
   // Load the 3 user Aseprite GIFs directly from sprites/Aesprite Examples/
@@ -309,6 +311,15 @@ export function createViewmodelOverlay(canvasEl) {
   let fireTimer = 0;
   const FIRE_FRAME_TIME = 0.082; // 6 frames ≈ 0.49s single non-looping cast
 
+  let healPlaying = false;
+  let healFrame = 0;
+  let healTimer = 0;
+  const HEAL_FRAME_TIME = 0.085; // 6 frames ≈ 0.51s single non-looping holy cast
+
+  let grappleState = 'idle'; // 'idle' | 'firing' | 'latched' | 'recoil'
+  let grappleFrame = 0;
+  let grappleTimer = 0;
+
   function triggerFireballCast() {
     firePlaying = true;
     fireFrame = 1; // Advance immediately off idle frame 0
@@ -323,6 +334,22 @@ export function createViewmodelOverlay(canvasEl) {
     }
   }
 
+  function triggerHealCast() {
+    healPlaying = true;
+    healFrame = 1;
+    healTimer = 0;
+  }
+
+  function setGrappleAnimState(nextState) {
+    if (nextState === grappleState) return;
+    grappleState = nextState;
+    grappleTimer = 0;
+    if (nextState === 'firing') grappleFrame = 1;
+    else if (nextState === 'latched') grappleFrame = 3;
+    else if (nextState === 'recoil') grappleFrame = 4;
+    else grappleFrame = 0;
+  }
+
   function resetAnimations() {
     pickPlaying = false;
     pickFrame = 0;
@@ -330,9 +357,25 @@ export function createViewmodelOverlay(canvasEl) {
     firePlaying = false;
     fireFrame = 0;
     fireTimer = 0;
+    healPlaying = false;
+    healFrame = 0;
+    healTimer = 0;
+    grappleState = 'idle';
+    grappleFrame = 0;
+    grappleTimer = 0;
   }
 
-  function update(dt, { activeItem, isMining, bobOffsetX = 0, bobOffsetY = 0, equipOffset = 0, visible = true, lightBrightness = 1.0 }) {
+  function update(dt, {
+    activeItem,
+    isMining,
+    grappleActive = false,
+    grappleFiring = false,
+    bobOffsetX = 0,
+    bobOffsetY = 0,
+    equipOffset = 0,
+    visible = true,
+    lightBrightness = 1.0,
+  }) {
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
 
     if (!visible || !activeItem || activeItem === 'none') {
@@ -347,12 +390,10 @@ export function createViewmodelOverlay(canvasEl) {
     let frameIdx = 0;
 
     if (activeItem === 'torch') {
-      // Torch loops continuously while held
       torchTimer += dt;
       const frameDur = gif.delays[0] || 0.1;
       frameIdx = Math.floor(torchTimer / frameDur) % gif.frames.length;
     } else if (activeItem === 'pickaxe') {
-      // Pickaxe holds beginning frame (0) when idle, plays frames when mining!
       if (isMining && !pickPlaying) {
         pickPlaying = true;
         pickFrame = 1;
@@ -365,7 +406,7 @@ export function createViewmodelOverlay(canvasEl) {
           pickFrame++;
           if (pickFrame >= gif.frames.length) {
             if (isMining) {
-              pickFrame = 1; // Seamless continuous chop while holding LMB
+              pickFrame = 1;
             } else {
               pickPlaying = false;
               pickFrame = 0;
@@ -376,7 +417,6 @@ export function createViewmodelOverlay(canvasEl) {
       }
       frameIdx = Math.min(pickFrame, gif.frames.length - 1);
     } else if (activeItem === 'staff') {
-      // Fireball holds beginning frame (0) when idle, plays ONCE on cast (no looping!)
       if (firePlaying) {
         fireTimer += dt;
         while (fireTimer >= FIRE_FRAME_TIME) {
@@ -390,14 +430,49 @@ export function createViewmodelOverlay(canvasEl) {
         }
       }
       frameIdx = Math.min(fireFrame, gif.frames.length - 1);
+    } else if (activeItem === 'heal') {
+      // Healing Touch holds frame 0 when idle, plays ONCE on cast!
+      if (healPlaying) {
+        healTimer += dt;
+        while (healTimer >= HEAL_FRAME_TIME) {
+          healTimer -= HEAL_FRAME_TIME;
+          healFrame++;
+          if (healFrame >= gif.frames.length) {
+            healPlaying = false;
+            healFrame = 0;
+            break;
+          }
+        }
+      }
+      frameIdx = Math.min(healFrame, gif.frames.length - 1);
+    } else if (activeItem === 'grapple') {
+      if (grappleActive) {
+        grappleState = 'latched';
+        grappleFrame = 3;
+      } else if (grappleFiring) {
+        grappleState = 'firing';
+        grappleTimer += dt;
+        grappleFrame = grappleTimer < 0.06 ? 1 : 2;
+      } else if (grappleState === 'latched' || grappleState === 'firing') {
+        grappleState = 'recoil';
+        grappleFrame = 4;
+        grappleTimer = 0;
+      } else if (grappleState === 'recoil') {
+        grappleTimer += dt;
+        if (grappleTimer >= 0.11) {
+          grappleState = 'idle';
+          grappleFrame = 0;
+        }
+      } else {
+        grappleFrame = 0;
+      }
+      frameIdx = Math.min(grappleFrame, gif.frames.length - 1);
     }
 
-    // Only push slightly downward on bob/equip so wrists stay firmly grounded at the screen bottom!
     const drawX = Math.round(bobOffsetX);
     const drawY = Math.max(0, Math.round(bobOffsetY + equipOffset));
 
-    // Self-lit items (torch / fireball cast) stay bright; pickaxe subtly dims in darkness
-    if (activeItem === 'pickaxe') {
+    if (activeItem === 'pickaxe' || activeItem === 'grapple') {
       const b = Math.max(0.32, Math.min(1.08, lightBrightness));
       canvasEl.style.filter = `brightness(${b.toFixed(2)})`;
     } else {
@@ -412,8 +487,188 @@ export function createViewmodelOverlay(canvasEl) {
     update,
     triggerFireballCast,
     triggerPickaxeSwing,
+    triggerHealCast,
+    setGrappleAnimState,
     resetAnimations,
   };
+}
+
+/**
+ * Procedural 200x125 6-frame Healing Touch overlay matching fireballexample.gif composition.
+ * Two silver-and-gold paladin gauntleted hands at bottom-center conjuring radiant golden light.
+ */
+function buildHealingTouchOverlayFrames() {
+  const frames = [];
+  const delays = [0.09, 0.09, 0.09, 0.09, 0.09, 0.09];
+
+  const drawPoly = (ctx, pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawGauntletHand = (ctx, side, spread, open) => {
+    // side: -1 (left), +1 (right)
+    const cx = 100 + side * (22 + spread);
+    const baseY = 125;
+    const arm = (x, y) => [100 + side * (x + spread), y];
+
+    // Silver-white armor sleeve + golden trim cuff
+    drawPoly(ctx, [arm(10, 125), arm(38, 125), arm(34, 102), arm(14, 104)], '#c5ccd6');
+    drawPoly(ctx, [arm(14, 104), arm(34, 102), arm(32, 97), arm(15, 99)], '#e0b341');
+
+    if (!open) {
+      // Cupped paladin hand (frames 0..3)
+      drawPoly(ctx, [arm(11, 103), arm(29, 101), arm(27, 84), arm(10, 86), arm(5, 94)], '#d8b088');
+      drawPoly(ctx, [arm(11, 86), arm(24, 83), arm(18, 79), arm(8, 83)], '#c2976e');
+      // Knuckle highlights
+      pxRect(ctx, cx - 2, 87, 5, 2, '#ebd0ae');
+    } else {
+      // Open splayed casting hand (frames 4..5)
+      drawPoly(ctx, [arm(10, 104), arm(30, 104), arm(32, 86), arm(14, 88)], '#d8b088');
+      // Splayed fingers reaching upward
+      drawPoly(ctx, [arm(12, 88), arm(15, 70), arm(18, 71), arm(17, 88)], '#d8b088');
+      drawPoly(ctx, [arm(19, 87), arm(23, 68), arm(26, 70), arm(24, 87)], '#d8b088');
+      drawPoly(ctx, [arm(26, 88), arm(32, 74), arm(35, 76), arm(30, 89)], '#c2976e');
+      pxRect(ctx, cx, baseY - 24, 4, 2, '#fff0c4');
+    }
+  };
+
+  for (let f = 0; f < 6; f++) {
+    const c = makePixelCanvas(200, 125, (ctx) => {
+      const open = f >= 4;
+      const spread = f === 0 ? 0 : f === 1 ? 1 : f === 2 ? 2 : f === 3 ? 3 : f === 4 ? 10 : 16;
+      drawGauntletHand(ctx, -1, spread, open);
+      drawGauntletHand(ctx, 1, spread, open);
+
+      // Radiant golden healing orb & holy cross rays between hands
+      const gx = 100;
+      const gy = f >= 4 ? 84 : 91;
+      if (f === 0) {
+        // Subtle idle golden mote
+        pxRect(ctx, gx - 1, gy - 1, 2, 2, '#ffe88a');
+      } else if (f >= 1 && f <= 3) {
+        const r = f * 3.2;
+        for (let y = Math.floor(gy - r - 2); y <= Math.ceil(gy + r + 2); y++) {
+          for (let x = Math.floor(gx - r - 2); x <= Math.ceil(gx + r + 2); x++) {
+            const d = Math.hypot(x - gx, y - gy);
+            if (d <= r + 1.5) {
+              ctx.fillStyle = d <= r * 0.45 ? '#fffdf0' : d <= r * 0.85 ? '#ffe678' : '#e8a82e';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+        // 4-point golden cross flare
+        const ray = Math.round(r * 1.9);
+        pxRect(ctx, gx - ray, gy - 1, ray * 2, 2, '#fff2ad');
+        pxRect(ctx, gx - 1, gy - ray, 2, ray * 2, '#fff2ad');
+      } else if (f === 4) {
+        // Brilliant outward healing pulse!
+        for (let y = gy - 16; y <= gy + 16; y++) {
+          for (let x = gx - 16; x <= gx + 16; x++) {
+            const d = Math.hypot(x - gx, y - gy);
+            if (d <= 12) {
+              ctx.fillStyle = d <= 4 ? '#ffffff' : d <= 8 ? '#ffef96' : '#f0b83a';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+        pxRect(ctx, gx - 24, gy - 1, 48, 2, '#fff7cc');
+        pxRect(ctx, gx - 1, gy - 22, 2, 44, '#fff7cc');
+        pxRect(ctx, gx - 14, gy - 12, 3, 3, '#fff5b8');
+        pxRect(ctx, gx + 12, gy - 10, 3, 3, '#fff5b8');
+        pxRect(ctx, gx - 11, gy + 11, 2, 2, '#ffe06b');
+        pxRect(ctx, gx + 10, gy + 12, 2, 2, '#ffe06b');
+      } else {
+        // Lingering soft healing sparkles
+        const pts = [[88, 78], [112, 76], [96, 68], [106, 86], [92, 92], [102, 74]];
+        for (const [sx, sy] of pts) {
+          pxRect(ctx, sx, sy, 2, 2, '#ffef9e');
+        }
+      }
+    });
+    frames.push(c);
+  }
+
+  return { width: 200, height: 125, frames, delays };
+}
+
+/**
+ * Procedural 200x125 5-frame Grappling Hook overlay matching PickaxeExample.gif composition.
+ * Right hand in forest-green & leather hunter cuff gripping a 3-prong iron grappling claw & rope.
+ *   0: Idle held claw   1: Wind-up   2: Fire launch   3: Latched holding taut rope   4: Recoil
+ */
+function buildGrappleHookOverlayFrames() {
+  const frames = [];
+  const delays = [0.08, 0.08, 0.08, 0.08, 0.08];
+
+  const drawPoly = (ctx, pts, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  for (let f = 0; f < 5; f++) {
+    const c = makePixelCanvas(200, 125, (ctx) => {
+      const hx = f === 0 ? 156 : f === 1 ? 166 : f === 2 ? 148 : f === 3 ? 146 : 162;
+      const hy = f === 0 ? 86 : f === 1 ? 92 : f === 2 ? 80 : f === 3 ? 88 : 94;
+
+      // If firing or latched, draw taut hemp rope stretching from hand up toward center aim!
+      if (f === 2 || f === 3) {
+        const endX = f === 2 ? 114 : 102;
+        const endY = f === 2 ? 54 : 44;
+        const steps = 42;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const rx = Math.round(hx + (endX - hx) * t);
+          const ry = Math.round(hy - 4 + (endY - (hy - 4)) * t);
+          pxRect(ctx, rx - 1, ry - 1, 3, 3, '#52341b');
+          pxRect(ctx, rx, ry, 2, 2, s % 3 === 0 ? '#a87a48' : '#855b30');
+        }
+      }
+
+      // Draw iron 3-prong grappling hook claw when idle, winding up, or recoiling
+      if (f === 0 || f === 1 || f === 4) {
+        const ox = hx - 4;
+        const oy = hy - 22;
+        // Shaft + brass ring collar
+        drawPoly(ctx, [[ox - 2, oy + 26], [ox + 4, oy + 26], [ox + 2, oy - 4], [ox - 4, oy - 4]], '#6a7280');
+        pxRect(ctx, ox - 4, oy + 2, 8, 4, '#d9a432');
+        // Left curved prong
+        drawPoly(ctx, [[ox - 3, oy - 2], [ox - 20, oy - 8], [ox - 26, oy + 4], [ox - 19, oy + 2], [ox - 14, oy - 2], [ox - 3, oy + 3]], '#8c96a8');
+        drawPoly(ctx, [[ox - 20, oy - 8], [ox - 26, oy + 4], [ox - 22, oy + 3]], '#cfd8e6');
+        // Right curved prong
+        drawPoly(ctx, [[ox + 3, oy - 2], [ox + 18, oy - 10], [ox + 24, oy + 2], [ox + 18, oy + 1], [ox + 13, oy - 4], [ox + 3, oy + 3]], '#768091');
+        // Center top spike
+        drawPoly(ctx, [[ox - 3, oy - 4], [ox - 1, oy - 20], [ox + 3, oy - 4]], '#a8b2c4');
+        // Coiled rope loops hanging beside wrist
+        pxRect(ctx, hx + 6, hy + 4, 8, 3, '#8c6238');
+        pxRect(ctx, hx + 7, hy + 8, 8, 3, '#734d28');
+      } else if (f === 2) {
+        // Launched claw flying forward along the rope!
+        const cx = 112, cy = 52;
+        drawPoly(ctx, [[cx - 10, cy + 2], [cx, cy - 8], [cx + 8, cy + 4], [cx, cy + 1]], '#b6c0d4');
+        pxRect(ctx, cx - 2, cy - 2, 4, 4, '#e0b341');
+      }
+
+      // Forearm & forest-green/gold Royal Hunter cuff extending off bottom-right
+      drawPoly(ctx, [[hx - 2, hy + 12], [hx + 16, hy + 10], [hx + 26, 125], [hx + 4, 125]], '#2d5c3b');
+      drawPoly(ctx, [[hx - 1, hy + 11], [hx + 16, hy + 9], [hx + 17, hy + 15], [hx, hy + 17]], '#c99c38');
+      // Gripping hand / fist
+      drawPoly(ctx, [[hx - 10, hy - 4], [hx + 10, hy - 6], [hx + 14, hy + 12], [hx - 6, hy + 14]], '#d6a472');
+      pxRect(ctx, hx - 8, hy - 2, 14, 3, '#e8bc8e');
+      pxRect(ctx, hx - 7, hy + 3, 12, 2, '#b38052');
+    });
+    frames.push(c);
+  }
+
+  return { width: 200, height: 125, frames, delays };
 }
 
 // ============================================================================
@@ -481,11 +736,52 @@ export function computeSpriteFacing4(entityPos, entityYaw, cameraPos) {
 let _worldTorchFrames = null;
 let _fireballFrames = null;
 let _chestTexture = null;
+let _grappleHookTexture = null;
+let _healSparkTexture = null;
 let _explosionFrames = null;
 let _slimeFrames = null;
 let _spawnerFrames = null;
 let _chipTextures = new Map();
 let _playerTextures = new Map();
+
+/**
+ * 2D Pixel-art fired Grappling Hook claw sprite (20x20) for world billboard rendering.
+ */
+export function getGrappleHookTexture() {
+  if (_grappleHookTexture) return _grappleHookTexture;
+  const c = makePixelCanvas(20, 20, (ctx) => {
+    // Dark steel outline
+    pxRect(ctx, 8, 2, 4, 15, '#14171f');
+    pxRect(ctx, 3, 5, 14, 4, '#14171f');
+    pxRect(ctx, 2, 7, 4, 5, '#14171f');
+    pxRect(ctx, 14, 7, 4, 5, '#14171f');
+    // Steel center shaft & prongs
+    pxRect(ctx, 9, 3, 2, 13, '#98a3b8');
+    pxRect(ctx, 4, 6, 12, 2, '#b8c3d9');
+    pxRect(ctx, 3, 8, 2, 3, '#cfd8e8');
+    pxRect(ctx, 15, 8, 2, 3, '#808b9e');
+    // Brass eye ring at tail where rope attaches
+    pxRect(ctx, 8, 14, 4, 4, '#d9a432');
+    pxRect(ctx, 9, 15, 2, 2, '#fff0a8');
+  });
+  _grappleHookTexture = canvasToSpriteTexture(c);
+  return _grappleHookTexture;
+}
+
+/**
+ * 2D Pixel-art golden holy cross/sparkle sprite (12x12) for Healing Touch particles.
+ */
+export function getHealSparkTexture() {
+  if (_healSparkTexture) return _healSparkTexture;
+  const c = makePixelCanvas(12, 12, (ctx) => {
+    pxRect(ctx, 5, 1, 2, 10, '#f5c749');
+    pxRect(ctx, 1, 5, 10, 2, '#f5c749');
+    pxRect(ctx, 4, 4, 4, 4, '#fff29e');
+    pxRect(ctx, 5, 5, 2, 2, '#ffffff');
+  });
+  _healSparkTexture = canvasToSpriteTexture(c);
+  return _healSparkTexture;
+}
 
 /**
  * 4-frame animated 2D world torch sprite matching Torch Holding example.gif colors.
@@ -732,21 +1028,28 @@ export function getChipSpriteTexture(colorHex) {
 }
 
 /**
- * Pixel-art DOOM-style 4-directional hooded co-op explorer sprites.
+ * Pixel-art DOOM-style 4-directional player sprites with distinct class art:
+ *  - 'dwarf'   (Dwarven Blastminer): stocky build, iron mining helmet, big ginger beard
+ *  - 'wizard'  (The Wizard): tall pointed indigo wizard hat, starry robes, silver beard
+ *  - 'paladin' (Holy Paladin): towering gleaming silver plate armor, gold pauldrons, crested helm, gold cross tabard
+ *  - 'hunter'  (Royal Hunter): forest-green ranger cloak & hood, gold plume feather, leather bandolier
+ *
  * Poses:      'idle', 'walk0', 'walk1', 'dead'
- * Items:      't' (torch), 'f' (fireball), 'p' (pickaxe), 'n' (none)
+ * Items:      't' (torch), 'f' (fireball), 'p' (pickaxe), 'h' (healing touch), 'g' (grapple), 'n' (none)
  * Directions: 'front', 'right', 'back', 'left' (all relative to viewing client)
  */
-export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't', animTick = 0, facing = 'front') {
-  const flamePhase = (heldItem === 't' || heldItem === 'f') ? (animTick & 1) : 0;
+function drawClassPlayerCanvas(classId, pose = 'idle', heldItem = 't', animTick = 0, facing = 'front') {
+  const cls = classId || 'wizard';
+  const flamePhase = (heldItem === 't' || heldItem === 'f' || heldItem === 'h') ? (animTick & 1) : 0;
   const dir = pose === 'dead' ? 'front' : (facing || 'front');
-  const key = `${cloakColor}_${pose}_${heldItem}_${flamePhase}_${dir}`;
-  if (_playerTextures.has(key)) return _playerTextures.get(key);
 
-  const baseCol = new THREE.Color(cloakColor);
-  const cloakHi = baseCol.clone().offsetHSL(0, 0, 0.12).getStyle();
-  const cloakMid = baseCol.getStyle();
-  const cloakDark = baseCol.clone().offsetHSL(0, 0, -0.16).getStyle();
+  const palettes = {
+    dwarf:   { hi: '#b56c3b', mid: '#8a4a24', dark: '#592d14', trim: '#d9a432', skin: '#d8ab82' },
+    wizard:  { hi: '#6258b5', mid: '#3b337a', dark: '#221c4d', trim: '#e6c24c', skin: '#d4b89c' },
+    paladin: { hi: '#eef3fa', mid: '#bcc5d4', dark: '#778091', trim: '#f0c446', skin: '#d9b896' },
+    hunter:  { hi: '#4b8f5a', mid: '#2d613b', dark: '#1b3d24', trim: '#deb240', skin: '#d4ad88' },
+  };
+  const pal = palettes[cls] || palettes.wizard;
 
   function drawHeldItemAt(ctx, ix, iy, mirrorX = false) {
     const s = mirrorX ? -1 : 1;
@@ -765,79 +1068,198 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
       pxRect(ctx, ix - 4, iy + 1, 10, 3, '#7b8291');
       pxRect(ctx, ix - 5, iy + 3, 3, 2, '#5a606e');
       pxRect(ctx, ix + 4, iy + 3, 3, 2, '#5a606e');
+    } else if (heldItem === 'h') {
+      // Glowing golden Healing Touch halo & cross
+      pxRect(ctx, ix - 2, iy + 7, 6, 6, '#e0a92b');
+      pxRect(ctx, ix - 1 + (flamePhase ? s : 0), iy + 8, 4, 4, '#fff194');
+      pxRect(ctx, ix, iy + 6, 2, 8, '#ffffff');
+      pxRect(ctx, ix - 3, iy + 9, 8, 2, '#ffffff');
+    } else if (heldItem === 'g') {
+      // 3-prong iron grappling claw
+      pxRect(ctx, ix, iy + 6, 2, 10, '#6a7280');
+      pxRect(ctx, ix - 3, iy + 4, 8, 2, '#b0bad0');
+      pxRect(ctx, ix - 4, iy + 6, 2, 3, '#cfd8e8');
+      pxRect(ctx, ix + 4, iy + 6, 2, 3, '#8892a6');
+      pxRect(ctx, ix - 1, iy + 14, 4, 2, '#d9a432');
     }
   }
 
-  const c = makePixelCanvas(32, 48, (ctx) => {
+  return makePixelCanvas(32, 48, (ctx) => {
     if (pose === 'dead') {
-      // Fallen cloaked explorer lying horizontally on cave floor
       pxRect(ctx, 3, 35, 26, 9, '#121015');
-      pxRect(ctx, 5, 36, 18, 7, cloakDark);
-      pxRect(ctx, 6, 37, 15, 4, cloakMid);
-      pxRect(ctx, 21, 36, 7, 7, '#a8927c');
+      pxRect(ctx, 5, 36, 18, 7, pal.dark);
+      pxRect(ctx, 6, 37, 15, 4, pal.mid);
+      pxRect(ctx, 21, 36, 7, 7, pal.skin);
       pxRect(ctx, 23, 38, 4, 2, '#1d1f28');
       return;
     }
 
     const step = pose === 'walk0' ? -1 : pose === 'walk1' ? 1 : 0;
     const bob = pose === 'idle' ? 0 : -1;
+    const isDwarf = cls === 'dwarf';
+    const isWizard = cls === 'wizard';
+    const isPaladin = cls === 'paladin';
+    const isHunter = cls === 'hunter';
 
     // Ground shadow
-    pxRect(ctx, 8, 44, 16, 3, 'rgba(6, 6, 10, 0.5)');
+    pxRect(ctx, isDwarf ? 6 : 8, 44, isDwarf ? 20 : 16, 3, 'rgba(6, 6, 10, 0.5)');
 
     if (dir === 'front' || dir === 'back') {
       // Boots & legs
-      pxRect(ctx, 10, 35 + (step < 0 ? -1 : 0), 5, 10, '#16141a');
-      pxRect(ctx, 11, 36 + (step < 0 ? -1 : 0), 3, 8, '#382a22');
-      pxRect(ctx, 17, 35 + (step > 0 ? -1 : 0), 5, 10, '#16141a');
-      pxRect(ctx, 18, 36 + (step > 0 ? -1 : 0), 3, 8, '#382a22');
+      const legY = isDwarf ? 37 : 35;
+      const legH = isDwarf ? 8 : 10;
+      const bootCol = isPaladin ? '#9ea7b8' : '#3b2b22';
+      pxRect(ctx, 9, legY + (step < 0 ? -1 : 0), 6, legH, '#16141a');
+      pxRect(ctx, 10, legY + 1 + (step < 0 ? -1 : 0), 4, legH - 2, bootCol);
+      pxRect(ctx, 17, legY + (step > 0 ? -1 : 0), 6, legH, '#16141a');
+      pxRect(ctx, 18, legY + 1 + (step > 0 ? -1 : 0), 4, legH - 2, bootCol);
 
       if (dir === 'back' && heldItem !== 'n') {
-        // When facing away, draw held item extending subtly out on their right (viewer's right) behind shoulder
-        drawHeldItemAt(ctx, 25, 11 + bob, false);
+        drawHeldItemAt(ctx, 25, (isDwarf ? 16 : 11) + bob, false);
       }
 
-      // Cloaked torso
-      pxRect(ctx, 7, 16 + bob, 18, 21, '#121016');
-      pxRect(ctx, 8, 17 + bob, 16, 19, cloakMid);
-      pxRect(ctx, 8, 17 + bob, 4, 18, cloakHi);
-      pxRect(ctx, 19, 17 + bob, 5, 18, cloakDark);
+      // Torso (wider/stouter for Dwarf, armored broad shoulders for Paladin, long robes for Wizard)
+      const torsoX = isDwarf ? 5 : isPaladin ? 6 : 7;
+      const torsoW = isDwarf ? 22 : isPaladin ? 20 : 18;
+      const torsoY = (isDwarf ? 20 : 16) + bob;
+      const torsoH = isDwarf ? 19 : isWizard ? 24 : 21;
 
-      if (dir === 'front') {
-        // Front belt & brass buckle
-        pxRect(ctx, 8, 28 + bob, 16, 3, '#3b2516');
-        pxRect(ctx, 14, 28 + bob, 4, 3, '#c89c3b');
-      } else {
-        // Back cloak drape seam & plain rear belt strap (no buckle, clear back silhouette!)
-        pxRect(ctx, 15, 18 + bob, 2, 18, cloakDark);
-        pxRect(ctx, 8, 28 + bob, 16, 2, '#2d1c10');
-        // Back shoulder cape trim
-        pxRect(ctx, 9, 17 + bob, 14, 4, cloakDark);
-        pxRect(ctx, 10, 17 + bob, 12, 2, cloakHi);
+      pxRect(ctx, torsoX, torsoY, torsoW, torsoH, '#121016');
+      pxRect(ctx, torsoX + 1, torsoY + 1, torsoW - 2, torsoH - 2, pal.mid);
+      pxRect(ctx, torsoX + 1, torsoY + 1, 4, torsoH - 3, pal.hi);
+      pxRect(ctx, torsoX + torsoW - 5, torsoY + 1, 4, torsoH - 3, pal.dark);
+
+      if (isPaladin) {
+        // Golden pauldrons on both shoulders
+        pxRect(ctx, 4, torsoY, 5, 6, '#141218');
+        pxRect(ctx, 5, torsoY + 1, 3, 4, pal.trim);
+        pxRect(ctx, 23, torsoY, 5, 6, '#141218');
+        pxRect(ctx, 24, torsoY + 1, 3, 4, pal.trim);
+        if (dir === 'front') {
+          // Radiant golden cross emblem on breastplate/tabard
+          pxRect(ctx, 15, torsoY + 3, 2, 12, pal.trim);
+          pxRect(ctx, 12, torsoY + 6, 8, 2, pal.trim);
+        } else {
+          // Flowing white-and-gold paladin back cape
+          pxRect(ctx, 8, torsoY + 1, 16, torsoH - 1, '#e8ecf2');
+          pxRect(ctx, 8, torsoY + 1, 2, torsoH - 1, pal.trim);
+          pxRect(ctx, 22, torsoY + 1, 2, torsoH - 1, pal.trim);
+        }
+      } else if (isWizard) {
+        // Mystic starry hem & gold arcane sash
+        pxRect(ctx, torsoX + 1, torsoY + torsoH - 4, torsoW - 2, 2, pal.trim);
+        if (dir === 'front') {
+          pxRect(ctx, 14, torsoY + 2, 4, torsoH - 5, pal.hi);
+          pxRect(ctx, 15, torsoY + 4, 2, 2, '#fff099');
+          pxRect(ctx, 15, torsoY + 10, 2, 2, '#fff099');
+        } else {
+          pxRect(ctx, 15, torsoY + 2, 2, torsoH - 6, pal.dark);
+          pxRect(ctx, 11, torsoY + 7, 2, 2, '#ffe678');
+          pxRect(ctx, 19, torsoY + 12, 2, 2, '#ffe678');
+        }
+      } else if (isHunter) {
+        if (dir === 'front') {
+          // Diagonal leather ranger bandolier + gold clasp
+          for (let k = 0; k < 12; k++) {
+            pxRect(ctx, 9 + k, torsoY + 2 + k, 3, 2, '#59361e');
+          }
+          pxRect(ctx, 14, torsoY + 12, 4, 3, pal.trim);
+        } else {
+          // Green hunter cloak back with golden hem trim & quiver hint
+          pxRect(ctx, 15, torsoY + 2, 2, torsoH - 4, pal.dark);
+          pxRect(ctx, 8, torsoY + torsoH - 3, 16, 2, pal.trim);
+          pxRect(ctx, 19, torsoY + 2, 3, 8, '#6e4223');
+        }
+      } else if (isDwarf) {
+        // Heavy mining belt + brass buckle
+        pxRect(ctx, torsoX + 1, torsoY + 11, torsoW - 2, 3, '#382214');
+        if (dir === 'front') {
+          pxRect(ctx, 13, torsoY + 10, 6, 5, pal.trim);
+        } else {
+          pxRect(ctx, 15, torsoY + 2, 2, 9, pal.dark);
+        }
       }
 
-      // Hood & head
-      pxRect(ctx, 9, 4 + bob, 14, 14, '#121016');
-      pxRect(ctx, 10, 5 + bob, 12, 12, cloakMid);
-      pxRect(ctx, 10, 5 + bob, 4, 10, cloakHi);
-
-      if (dir === 'front') {
-        // Face & glowing visor eyes staring toward viewer
-        pxRect(ctx, 12, 9 + bob, 8, 6, '#bda58c');
-        pxRect(ctx, 13, 10 + bob, 6, 2, '#1d2029');
-        pxRect(ctx, 14, 10 + bob, 1, 1, '#f4d9a6');
-        pxRect(ctx, 17, 10 + bob, 1, 1, '#f4d9a6');
-        // Right-hand held item in front (viewer's left side corresponds to entity's right hand!)
-        if (heldItem !== 'n') {
-          drawHeldItemAt(ctx, 4, 10 + bob, true);
+      // Head & Class Headgear!
+      const headY = (isDwarf ? 9 : 5) + bob;
+      if (isWizard) {
+        // Tall pointed wizard hat!
+        pxRect(ctx, 14, 0 + bob, 4, 3, '#121016');
+        pxRect(ctx, 12, 2 + bob, 8, 4, pal.mid);
+        pxRect(ctx, 10, 5 + bob, 12, 4, pal.mid);
+        pxRect(ctx, 10, 7 + bob, 12, 2, pal.trim);
+        pxRect(ctx, 6, 9 + bob, 20, 3, '#121016');
+        pxRect(ctx, 7, 9 + bob, 18, 2, pal.hi);
+        // Face under hat brim
+        pxRect(ctx, 10, 12 + bob, 12, 6, '#121016');
+        if (dir === 'front') {
+          pxRect(ctx, 11, 12 + bob, 10, 5, pal.skin);
+          pxRect(ctx, 13, 13 + bob, 2, 2, '#1a1e2e');
+          pxRect(ctx, 17, 13 + bob, 2, 2, '#1a1e2e');
+          // Flowing silver wizard beard
+          pxRect(ctx, 12, 16 + bob, 8, 6, '#dce2ed');
+          pxRect(ctx, 14, 21 + bob, 4, 3, '#b8c1d1');
+        } else {
+          pxRect(ctx, 11, 12 + bob, 10, 5, pal.dark);
+        }
+      } else if (isPaladin) {
+        // Towering crested silver-and-gold Paladin helm!
+        pxRect(ctx, 14, 0 + bob, 4, 5, pal.trim); // Golden crest plume
+        pxRect(ctx, 9, 4 + bob, 14, 13, '#121016');
+        pxRect(ctx, 10, 5 + bob, 12, 11, pal.hi);
+        pxRect(ctx, 18, 5 + bob, 4, 11, pal.dark);
+        if (dir === 'front') {
+          // Iconic T-visor slit + golden brow trim
+          pxRect(ctx, 10, 7 + bob, 12, 2, pal.trim);
+          pxRect(ctx, 12, 10 + bob, 8, 2, '#171b24');
+          pxRect(ctx, 15, 11 + bob, 2, 4, '#171b24');
+          pxRect(ctx, 13, 10 + bob, 1, 1, '#ffe885');
+          pxRect(ctx, 18, 10 + bob, 1, 1, '#ffe885');
+        } else {
+          pxRect(ctx, 15, 5 + bob, 2, 10, pal.trim);
+        }
+      } else if (isDwarf) {
+        // Iron mining helmet + glowing brass headlamp band + massive braided ginger beard!
+        pxRect(ctx, 8, headY, 16, 12, '#121016');
+        pxRect(ctx, 9, headY + 1, 14, 6, '#6e7685');
+        pxRect(ctx, 10, headY + 1, 6, 4, '#9ea8ba');
+        pxRect(ctx, 8, headY + 5, 16, 2, '#444a57');
+        if (dir === 'front') {
+          pxRect(ctx, 14, headY + 2, 4, 3, '#ffe073'); // Brass miner's brow emblem
+          pxRect(ctx, 10, headY + 7, 12, 5, pal.skin);
+          pxRect(ctx, 12, headY + 8, 2, 2, '#1c1814');
+          pxRect(ctx, 18, headY + 8, 2, 2, '#1c1814');
+          // Glorious big bushy copper/ginger dwarf beard!
+          pxRect(ctx, 8, headY + 10, 16, 9, '#b84c1c');
+          pxRect(ctx, 10, headY + 11, 12, 8, '#d96526');
+          pxRect(ctx, 12, headY + 17, 8, 4, '#b84c1c');
+          pxRect(ctx, 14, headY + 19, 4, 2, pal.trim); // Beard clasp!
+        } else {
+          pxRect(ctx, 9, headY + 7, 14, 5, '#8c3b16'); // Back of ginger hair under helmet
         }
       } else {
-        // Full back of hood (no face, pointed back fold & shadow crease!)
-        pxRect(ctx, 15, 6 + bob, 2, 10, cloakDark);
-        pxRect(ctx, 11, 14 + bob, 10, 3, cloakDark);
+        // Royal Hunter: forest-green hood + jaunty red/gold plume feather
+        pxRect(ctx, 20, 1 + bob, 4, 6, '#d9483b'); // Royal feather plume
+        pxRect(ctx, 21, 2 + bob, 2, 4, pal.trim);
+        pxRect(ctx, 9, 4 + bob, 14, 13, '#121016');
+        pxRect(ctx, 10, 5 + bob, 12, 11, pal.mid);
+        pxRect(ctx, 10, 5 + bob, 4, 10, pal.hi);
+        if (dir === 'front') {
+          pxRect(ctx, 12, 9 + bob, 8, 6, pal.skin);
+          pxRect(ctx, 13, 10 + bob, 6, 2, '#1d2029');
+          pxRect(ctx, 14, 10 + bob, 1, 1, '#f4d9a6');
+          pxRect(ctx, 17, 10 + bob, 1, 1, '#f4d9a6');
+        } else {
+          pxRect(ctx, 15, 6 + bob, 2, 9, pal.dark);
+          pxRect(ctx, 11, 14 + bob, 10, 3, pal.trim);
+        }
+      }
+
+      if (dir === 'front' && heldItem !== 'n') {
+        drawHeldItemAt(ctx, 4, (isDwarf ? 15 : 10) + bob, true);
       }
     } else {
-      // Side profiles: 'right' (looking toward viewer's right) or 'left' (looking toward viewer's left)
+      // Side profiles: 'right' or 'left' (mirrored cleanly!)
       const isLeft = dir === 'left';
       if (isLeft) {
         ctx.save();
@@ -845,38 +1267,76 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
         ctx.scale(-1, 1);
       }
 
-      // Side-profile striding legs (front foot steps right, back foot trails left)
+      const legY = isDwarf ? 37 : 35;
+      const legH = isDwarf ? 8 : 10;
+      const bootCol = isPaladin ? '#9ea7b8' : '#3b2b22';
       const frontLegX = 15 + step * 3;
-      const backLegX = 12 - step * 3;
-      pxRect(ctx, backLegX, 35, 5, 10, '#16141a');
-      pxRect(ctx, backLegX + 1, 36, 3, 8, '#2b2019');
-      pxRect(ctx, frontLegX, 35, 5, 10, '#16141a');
-      pxRect(ctx, frontLegX + 1, 36, 3, 8, '#423228');
+      const backLegX = 11 - step * 3;
+      pxRect(ctx, backLegX, legY, 5, legH, '#16141a');
+      pxRect(ctx, backLegX + 1, legY + 1, 3, legH - 2, '#261c16');
+      pxRect(ctx, frontLegX, legY, 5, legH, '#16141a');
+      pxRect(ctx, frontLegX + 1, legY + 1, 3, legH - 2, bootCol);
 
-      // Side-profile cloaked torso (trailing cloak slightly toward back/left)
-      pxRect(ctx, 8, 16 + bob, 14, 21, '#121016');
-      pxRect(ctx, 9, 17 + bob, 12, 19, cloakMid);
-      pxRect(ctx, 9, 17 + bob, 4, 18, cloakDark);
-      pxRect(ctx, 17, 17 + bob, 4, 18, cloakHi);
-      // Side belt & buckle peeking on the front (right) edge
-      pxRect(ctx, 9, 28 + bob, 12, 3, '#3b2516');
-      pxRect(ctx, 19, 28 + bob, 2, 3, '#c89c3b');
+      // Side torso
+      const torsoY = (isDwarf ? 20 : 16) + bob;
+      const torsoH = isDwarf ? 19 : isWizard ? 24 : 21;
+      pxRect(ctx, 7, torsoY, 15, torsoH, '#121016');
+      pxRect(ctx, 8, torsoY + 1, 13, torsoH - 2, pal.mid);
+      pxRect(ctx, 8, torsoY + 1, 4, torsoH - 3, pal.dark);
+      pxRect(ctx, 17, torsoY + 1, 4, torsoH - 3, pal.hi);
+      if (isPaladin) {
+        // Back cape & gold shoulder pauldron
+        pxRect(ctx, 6, torsoY + 2, 4, torsoH - 3, '#e8ecf2');
+        pxRect(ctx, 11, torsoY + 1, 7, 5, pal.trim);
+      } else {
+        pxRect(ctx, 8, torsoY + 11, 13, 3, '#3b2516');
+        pxRect(ctx, 18, torsoY + 11, 3, 3, pal.trim);
+      }
 
-      // Side-profile hood facing RIGHT (hood tail at back-left, face opening on right edge!)
-      pxRect(ctx, 8, 4 + bob, 14, 14, '#121016');
-      pxRect(ctx, 9, 5 + bob, 12, 12, cloakMid);
-      pxRect(ctx, 9, 5 + bob, 4, 10, cloakDark);
-      pxRect(ctx, 15, 5 + bob, 5, 4, cloakHi);
-      // Profile face & single bright eye looking RIGHT
-      pxRect(ctx, 16, 9 + bob, 5, 6, '#bda58c');
-      pxRect(ctx, 18, 10 + bob, 3, 2, '#1d2029');
-      pxRect(ctx, 19, 10 + bob, 1, 1, '#f4d9a6');
+      // Side-profile class headgear facing RIGHT!
+      const headY = (isDwarf ? 9 : 5) + bob;
+      if (isWizard) {
+        pxRect(ctx, 10, 0 + bob, 4, 3, '#121016');
+        pxRect(ctx, 9, 2 + bob, 8, 5, pal.mid);
+        pxRect(ctx, 8, 6 + bob, 11, 3, pal.mid);
+        pxRect(ctx, 8, 7 + bob, 11, 2, pal.trim);
+        pxRect(ctx, 6, 9 + bob, 19, 3, '#121016');
+        pxRect(ctx, 7, 9 + bob, 17, 2, pal.hi);
+        pxRect(ctx, 10, 12 + bob, 11, 6, '#121016');
+        pxRect(ctx, 15, 12 + bob, 5, 5, pal.skin);
+        pxRect(ctx, 18, 13 + bob, 2, 2, '#1a1e2e');
+        pxRect(ctx, 16, 16 + bob, 6, 6, '#dce2ed'); // Silver beard jutting right
+      } else if (isPaladin) {
+        pxRect(ctx, 10, 0 + bob, 7, 4, pal.trim);
+        pxRect(ctx, 8, 4 + bob, 14, 13, '#121016');
+        pxRect(ctx, 9, 5 + bob, 12, 11, pal.hi);
+        pxRect(ctx, 9, 5 + bob, 4, 11, pal.dark);
+        pxRect(ctx, 16, 9 + bob, 5, 2, '#171b24');
+        pxRect(ctx, 19, 9 + bob, 1, 1, '#ffe885');
+      } else if (isDwarf) {
+        pxRect(ctx, 8, headY, 14, 12, '#121016');
+        pxRect(ctx, 9, headY + 1, 12, 6, '#7a8394');
+        pxRect(ctx, 18, headY + 2, 3, 3, '#ffe073');
+        pxRect(ctx, 15, headY + 7, 6, 4, pal.skin);
+        pxRect(ctx, 19, headY + 8, 2, 2, '#1c1814');
+        pxRect(ctx, 15, headY + 10, 8, 9, '#d96526'); // Big ginger profile beard jutting right!
+        pxRect(ctx, 17, headY + 17, 5, 3, '#b84c1c');
+      } else {
+        // Royal Hunter side profile + plume
+        pxRect(ctx, 8, 1 + bob, 5, 5, '#d9483b');
+        pxRect(ctx, 9, 2 + bob, 3, 3, pal.trim);
+        pxRect(ctx, 8, 4 + bob, 14, 13, '#121016');
+        pxRect(ctx, 9, 5 + bob, 12, 11, pal.mid);
+        pxRect(ctx, 16, 9 + bob, 5, 6, pal.skin);
+        pxRect(ctx, 18, 10 + bob, 3, 2, '#1d2029');
+        pxRect(ctx, 19, 10 + bob, 1, 1, '#f4d9a6');
+      }
 
-      // Extended arm & held item reaching forward toward the RIGHT!
-      pxRect(ctx, 17, 20 + bob, 7, 4, '#121016');
-      pxRect(ctx, 17, 21 + bob, 6, 2, cloakHi);
+      // Extended arm & held item reaching forward RIGHT
+      pxRect(ctx, 16, torsoY + 4, 8, 4, '#121016');
+      pxRect(ctx, 16, torsoY + 5, 7, 2, pal.hi);
       if (heldItem !== 'n') {
-        drawHeldItemAt(ctx, 24, 10 + bob, false);
+        drawHeldItemAt(ctx, 24, (isDwarf ? 15 : 10) + bob, false);
       }
 
       if (isLeft) {
@@ -884,10 +1344,36 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
       }
     }
   });
+}
 
+export function getClassPlayerTexture(classId, pose = 'idle', heldItem = 't', animTick = 0, facing = 'front') {
+  const flamePhase = (heldItem === 't' || heldItem === 'f' || heldItem === 'h') ? (animTick & 1) : 0;
+  const dir = pose === 'dead' ? 'front' : (facing || 'front');
+  const key = `${classId || 'wizard'}_${pose}_${heldItem}_${flamePhase}_${dir}`;
+  if (_playerTextures.has(key)) return _playerTextures.get(key);
+  const c = drawClassPlayerCanvas(classId, pose, heldItem, animTick, facing);
   const tex = canvasToSpriteTexture(c);
   _playerTextures.set(key, tex);
   return tex;
+}
+
+/**
+ * Renders a crisp front-facing pixel portrait of a class directly into a UI <canvas>.
+ */
+export function renderClassPortrait(canvasEl, classId, heldItem = 't') {
+  if (!canvasEl) return;
+  const src = drawClassPlayerCanvas(classId, 'idle', heldItem, 0, 'front');
+  canvasEl.width = src.width;
+  canvasEl.height = src.height;
+  const ctx = canvasEl.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+  ctx.drawImage(src, 0, 0);
+}
+
+// Backwards-compatible alias
+export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't', animTick = 0, facing = 'front') {
+  return getClassPlayerTexture('wizard', pose, heldItem, animTick, facing);
 }
 
 /**

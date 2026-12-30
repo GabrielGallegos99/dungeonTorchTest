@@ -2,37 +2,42 @@ import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
-import { createTorch, createFireball, createClosedChestSprite, createExplosionEffect, createHitChipsEffect } from './torch.js';
-import { createViewmodelOverlay } from './sprites.js';
+import { createTorch, createFireball, createClosedChestSprite, createGrappleVisual, createHealEffect, createExplosionEffect, createHitChipsEffect } from './torch.js';
+import { createViewmodelOverlay, renderClassPortrait } from './sprites.js';
 import { createEnemyManager } from './enemies.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
 import { createSoundEngine } from './audio.js';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
 const viewmodelCanvas = document.getElementById('viewmodel-canvas');
 const viewmodelOverlay = createViewmodelOverlay(viewmodelCanvas);
 const damageFlash = document.getElementById('damage-flash');
+const healFlash = document.getElementById('heal-flash');
 const crosshair = document.getElementById('crosshair');
 const pickupPrompt = document.getElementById('pickup-prompt');
 const healthWrap = document.getElementById('health-wrap');
 const healthFill = document.getElementById('health-fill');
 const healthValue = document.getElementById('health-value');
 const hotbar = document.getElementById('hotbar');
-const slotTorch = document.getElementById('slot-torch');
-const slotStaff = document.getElementById('slot-staff');
-const slotPickaxe = document.getElementById('slot-pickaxe');
-const slotTorchSub = document.getElementById('slot-torch-sub');
 
 const deathOverlay = document.getElementById('death-overlay');
 const deathCauseText = document.getElementById('death-cause');
 const btnRespawn = document.getElementById('btn-respawn');
 const btnDeathLeave = document.getElementById('btn-death-leave');
 
+const classOverlay = document.getElementById('class-overlay');
+const classRoomSubtitle = document.getElementById('class-room-subtitle');
+const classGrid = document.getElementById('class-grid');
+const btnClassBack = document.getElementById('btn-class-back');
+const btnClassConfirm = document.getElementById('btn-class-confirm');
+
 const hud = document.getElementById('hud');
 const hudRoomCode = document.getElementById('hud-room-code');
 const hudStatusDot = document.getElementById('hud-status-dot');
 const hudStatusText = document.getElementById('hud-status-text');
+const hudClassText = document.getElementById('hud-class-text');
 const hudSeedText = document.getElementById('hud-seed-text');
 const hudPixelText = document.getElementById('hud-pixel-text');
 const btnCopyLink = document.getElementById('btn-copy-link');
@@ -199,8 +204,14 @@ const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, as
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
 const enemyManager = createEnemyManager(scene);
+const localGrappleVis = createGrappleVisual(scene);
 const activeEffects = [];
 let roomJoinedAt = 0;
+
+// --- Active Player RPG Character Sheet ---
+const characterSheet = createCharacterSheet('dwarf');
+let selectedClassId = 'dwarf';
+let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
 
 /**
  * Single-Authority Simulation Host Election (immune to PC clock skew & join race conditions!):
@@ -285,8 +296,7 @@ function clearRemotePlayers() {
 function getOrCreateRemotePlayer(peerId) {
   let rp = remotePlayers.get(peerId);
   if (!rp) {
-    const colorIdx = hashString(peerId) % PARTNER_CLOAK_PALETTE.length;
-    rp = createRemotePlayer({ cloakColor: PARTNER_CLOAK_PALETTE[colorIdx] });
+    rp = createRemotePlayer({ classId: 'wizard', scene });
     scene.add(rp.root);
     remotePlayers.set(peerId, rp);
   }
@@ -417,6 +427,7 @@ function removeFireball(id) {
 }
 
 let damageFlashTimer = null;
+let healFlashTimer = null;
 
 function updateHealthUI(hp, maxHp, delta, cause) {
   const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
@@ -440,6 +451,13 @@ function updateHealthUI(hp, maxHp, delta, cause) {
     damageFlashTimer = setTimeout(() => {
       damageFlash.classList.remove('active');
     }, 180);
+  } else if (delta > 0 && cause === 'Healing Touch') {
+    sound.playHeal(0);
+    healFlash.classList.add('active');
+    clearTimeout(healFlashTimer);
+    healFlashTimer = setTimeout(() => {
+      healFlash.classList.remove('active');
+    }, 260);
   }
 }
 
@@ -650,17 +668,81 @@ function findNearestDroppedTorch() {
   return best;
 }
 
-function updateHotbarUI({ hasTorch, selectedSlot }) {
-  slotTorch.classList.toggle('active', selectedSlot === 'torch');
-  slotTorch.classList.toggle('empty', !hasTorch);
-  slotStaff.classList.toggle('active', selectedSlot === 'staff');
-  slotPickaxe.classList.toggle('active', selectedSlot === 'pickaxe');
-  slotTorchSub.textContent = hasTorch ? 'Bright' : 'Dropped';
+/**
+ * Short-range raycast from Paladin's camera to find the closest alive ally player capsule.
+ */
+function raycastAllyPlayer(origin, dir, maxRange) {
+  let bestPeerId = null;
+  let bestInfo = null;
+  let bestT = maxRange;
+
+  for (const [peerId, rp] of remotePlayers.entries()) {
+    const info = rp.getTargetInfo();
+    if (!info || info.dead) continue;
+
+    // Test closest point along aim ray to ally's vertical body segment (generous +0.28m radius)
+    const hitR = (info.radius || 0.38) + 0.28;
+    const midY = info.y + (info.height || 1.68) * 0.52;
+    const ox = info.x - origin.x;
+    const oy = midY - origin.y;
+    const oz = info.z - origin.z;
+    const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+    if (proj < 0.2 || proj > bestT) continue;
+
+    const px = origin.x + dir.x * proj;
+    const py = origin.y + dir.y * proj;
+    const pz = origin.z + dir.z * proj;
+
+    const clampedY = Math.max(info.y, Math.min(info.y + (info.height || 1.68), py));
+    const distToSeg = Math.hypot(px - info.x, py - clampedY, pz - info.z);
+    if (distToSeg <= hitR) {
+      bestT = proj;
+      bestPeerId = peerId;
+      bestInfo = info;
+    }
+  }
+  return bestPeerId ? { peerId: bestPeerId, info: bestInfo, dist: bestT } : null;
+}
+
+const hotbarSlotEls = new Map();
+
+function rebuildHotbarUI(loadout) {
+  hotbar.innerHTML = '';
+  hotbarSlotEls.clear();
+  loadout.forEach((itemId, idx) => {
+    const meta = ITEM_META[itemId] || { name: itemId, sub: '' };
+    const slotEl = document.createElement('div');
+    slotEl.className = 'slot';
+    slotEl.innerHTML = `
+      <span class="slot-key">${idx + 1}</span>
+      <span class="slot-name">${meta.name}</span>
+      <span class="slot-sub">${meta.sub}</span>
+    `;
+    hotbar.appendChild(slotEl);
+    hotbarSlotEls.set(itemId, {
+      el: slotEl,
+      subEl: slotEl.querySelector('.slot-sub'),
+    });
+  });
+}
+
+function updateHotbarUI({ hasTorch, selectedSlot, loadout }) {
+  const slots = loadout || characterSheet.getLoadout();
+  if (hotbarSlotEls.size !== slots.length || slots.some((id) => !hotbarSlotEls.has(id))) {
+    rebuildHotbarUI(slots);
+  }
+  for (const [itemId, refs] of hotbarSlotEls.entries()) {
+    refs.el.classList.toggle('active', selectedSlot === itemId);
+    if (itemId === 'torch') {
+      refs.el.classList.toggle('empty', !hasTorch);
+      refs.subEl.textContent = hasTorch ? 'Bright' : 'Dropped';
+    }
+  }
   viewmodelOverlay.resetAnimations();
 }
 
 // --- Local Player ---
-const localPlayer = createLocalPlayer(camera, canvas, {
+const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
   onInventoryChange: updateHotbarUI,
   onHealthChange: updateHealthUI,
   onFootstep(mat) {
@@ -671,6 +753,7 @@ const localPlayer = createLocalPlayer(camera, canvas, {
   },
   onDeath(cause) {
     deathCauseText.textContent = cause ? `Killed by ${cause.toLowerCase()}` : 'Fallen in the cave';
+    localGrappleVis.setEndpoints(localPlayer.position, localPlayer.position, false);
     updateOverlays();
   },
   onThrowTorch(origin, vel) {
@@ -698,7 +781,7 @@ const localPlayer = createLocalPlayer(camera, canvas, {
   onMineSwing(origin, dir) {
     viewmodelOverlay.triggerPickaxeSwing();
     if (!activeCave) return;
-    const hit = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
+    const hit = activeCave.raycastMineCone(origin, dir, characterSheet.stats.mineReach);
     if (hit && hit.cells.length > 0) {
       const { cells, hitPos } = hit;
       const mid = makeEntityId('mine');
@@ -716,6 +799,40 @@ const localPlayer = createLocalPlayer(camera, canvas, {
     } else {
       net?.sendEvent({ kind: 'pick_swing' });
     }
+  },
+  onHealCast(origin, dir) {
+    viewmodelOverlay.triggerHealCast();
+    sound.playHeal(0);
+    const ally = raycastAllyPlayer(origin, dir, characterSheet.stats.healRange);
+    if (ally) {
+      const amt = Math.round(characterSheet.stats.healAmount);
+      activeEffects.push(createHealEffect(scene, ally.info.x, ally.info.y, ally.info.z));
+      net?.sendEvent({
+        kind: 'heal_player',
+        targetId: ally.peerId,
+        amt,
+        x: round3(ally.info.x),
+        y: round3(ally.info.y),
+        z: round3(ally.info.z),
+      });
+    } else {
+      net?.sendEvent({ kind: 'pick_swing' });
+    }
+  },
+  onGrappleShoot() {
+    sound.playGrappleShoot(0);
+  },
+  onGrappleLatch(anchor) {
+    sound.playGrappleLatch(0);
+  },
+  onGrappleStateChange(active, anchor) {
+    net?.sendEvent({
+      kind: 'grapple_state',
+      a: active ? 1 : 0,
+      x: round3(anchor.x),
+      y: round3(anchor.y),
+      z: round3(anchor.z),
+    });
   },
   onPickupRequest() {
     if (localPlayer.hasTorch()) return;
@@ -866,6 +983,22 @@ function handleGameEvent(evt, senderId) {
     applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
+  } else if (evt.kind === 'heal_player') {
+    remotePlayers.get(senderId)?.triggerSwing();
+    if (net && evt.targetId === net.selfId) {
+      localPlayer.heal(evt.amt || 18);
+      activeEffects.push(createHealEffect(scene, localPlayer.position.x, localPlayer.position.y, localPlayer.position.z));
+    } else if (evt.x !== undefined) {
+      activeEffects.push(createHealEffect(scene, evt.x, evt.y, evt.z));
+      const d = Math.hypot(localPlayer.position.x - evt.x, localPlayer.position.y - evt.y, localPlayer.position.z - evt.z);
+      sound.playHeal(d);
+    }
+  } else if (evt.kind === 'grapple_state') {
+    remotePlayers.get(senderId)?.setGrappleRemote(Boolean(evt.a), evt.x, evt.y, evt.z);
+    if (evt.a && evt.x !== undefined) {
+      const d = Math.hypot(localPlayer.position.x - evt.x, localPlayer.position.y - evt.y, localPlayer.position.z - evt.z);
+      sound.playGrappleLatch(d);
+    }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
       activeCave.applyVoxelDeltas(evt.d);
@@ -898,7 +1031,13 @@ function updateConnectionUI(peerCount, modeLabel) {
 
 function updateOverlays() {
   if (!inGame) {
-    lobbyOverlay.classList.remove('hidden');
+    if (pendingRoomChoice) {
+      lobbyOverlay.classList.add('hidden');
+      classOverlay.classList.remove('hidden');
+    } else {
+      lobbyOverlay.classList.remove('hidden');
+      classOverlay.classList.add('hidden');
+    }
     pauseOverlay.classList.add('hidden');
     deathOverlay.classList.add('hidden');
     hud.classList.add('hidden');
@@ -910,6 +1049,7 @@ function updateOverlays() {
   }
 
   lobbyOverlay.classList.add('hidden');
+  classOverlay.classList.add('hidden');
   hud.classList.remove('hidden');
   hotbar.classList.remove('hidden');
   healthWrap.classList.remove('hidden');
@@ -948,6 +1088,7 @@ function enterRoom(code, hostRole) {
   roomJoinedAt = performance.now();
   activeRoomCode = cleanCode;
   hudRoomCode.textContent = cleanCode;
+  hudClassText.textContent = `Class: ${characterSheet.getClassDef().name}`;
 
   const url = new URL(window.location.href);
   url.searchParams.set('room', cleanCode);
@@ -1033,9 +1174,11 @@ function leaveRoom(noticeText = null) {
   net?.destroy();
   net = null;
   disposeActiveCave();
+  localGrappleVis.setEndpoints(localPlayer.position, localPlayer.position, false);
 
   inGame = false;
   activeRoomCode = null;
+  pendingRoomChoice = null;
 
   const url = new URL(window.location.href);
   url.searchParams.delete('room');
@@ -1069,9 +1212,83 @@ async function copyInviteLink(buttonEl) {
   }, 1500);
 }
 
+// --- Class Selection Modal Setup ---
+function buildClassSelectionCards() {
+  classGrid.innerHTML = '';
+  for (const cid of CLASS_ORDER) {
+    const def = CLASS_DEFS[cid];
+    const secondItem = ITEM_META[def.loadout[1]]?.name || '';
+    const sizeLabel = def.body.scale < 0.75 ? 'Half Size' : def.body.scale > 1.05 ? 'Tall' : 'Base Size';
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'class-card';
+    card.dataset.classId = cid;
+    card.innerHTML = `
+      <div class="class-portrait-wrap">
+        <canvas class="class-portrait"></canvas>
+      </div>
+      <div class="class-name">${def.name}</div>
+      <div class="class-loadout">Torch • ${secondItem}</div>
+      <div class="class-meta">${sizeLabel} &nbsp;|&nbsp; ${def.baseStats.maxHealth} HP</div>
+      <div class="class-desc">${def.tagline}</div>
+    `;
+
+    const portraitCanvas = card.querySelector('.class-portrait');
+    const itemCode = ITEM_META[def.loadout[1]]?.netCode || 't';
+    renderClassPortrait(portraitCanvas, cid, itemCode);
+    // Visually scale portrait height inside the frame to reflect Dwarf vs Base vs Paladin height!
+    const displayH = Math.round(64 * def.body.scale);
+    const displayW = Math.round((displayH * 32) / 48);
+    portraitCanvas.style.height = `${Math.min(84, Math.max(36, displayH))}px`;
+    portraitCanvas.style.width = `${Math.min(62, Math.max(24, displayW))}px`;
+
+    card.addEventListener('click', () => {
+      selectClassCard(cid);
+    });
+    card.addEventListener('dblclick', () => {
+      selectClassCard(cid);
+      confirmClassAndEnter();
+    });
+    classGrid.appendChild(card);
+  }
+  selectClassCard(selectedClassId);
+}
+
+function selectClassCard(cid) {
+  selectedClassId = cid;
+  for (const el of classGrid.querySelectorAll('.class-card')) {
+    el.classList.toggle('selected', el.dataset.classId === cid);
+  }
+  const def = CLASS_DEFS[cid];
+  btnClassConfirm.textContent = `Enter Cave as ${def.shortName}`;
+}
+
+function openClassPicker(code, hostRole) {
+  const clean = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  if (!clean) return;
+  pendingRoomChoice = { code: clean, hostRole };
+  classRoomSubtitle.textContent = hostRole
+    ? `Creating Room ${clean} — Choose your class before descending`
+    : `Joining Room ${clean} — Choose your class before descending`;
+  selectClassCard(selectedClassId);
+  updateOverlays();
+}
+
+function confirmClassAndEnter() {
+  if (!pendingRoomChoice) return;
+  const { code, hostRole } = pendingRoomChoice;
+  pendingRoomChoice = null;
+  characterSheet.setClass(selectedClassId);
+  localPlayer.applyClassChange();
+  enterRoom(code, hostRole);
+}
+
+buildClassSelectionCards();
+
 // --- UI Events ---
 btnHost.addEventListener('click', () => {
-  enterRoom(generateRoomCode(), true);
+  openClassPicker(generateRoomCode(), true);
 });
 
 joinForm.addEventListener('submit', (e) => {
@@ -1081,7 +1298,16 @@ joinForm.addEventListener('submit', (e) => {
     roomInput.focus();
     return;
   }
-  enterRoom(code, false);
+  openClassPicker(code, false);
+});
+
+btnClassBack.addEventListener('click', () => {
+  pendingRoomChoice = null;
+  updateOverlays();
+});
+
+btnClassConfirm.addEventListener('click', () => {
+  confirmClassAndEnter();
 });
 
 btnCopyLink.addEventListener('click', (e) => {
@@ -1165,15 +1391,15 @@ window.addEventListener('pagehide', () => {
   disposeActiveCave();
 });
 
-// --- Invite Link Auto-Join ---
+// --- Invite Link Auto-Join (asks player to pick a class before entering!) ---
 const initialParams = new URLSearchParams(window.location.search);
 const urlRoom = initialParams.get('room');
 if (urlRoom) {
   const clean = urlRoom.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (clean) {
     roomInput.value = clean;
-    lobbyNote.textContent = `Invite detected for room ${clean}. Joining...`;
-    enterRoom(clean, false);
+    lobbyNote.textContent = `Invite detected for room ${clean}. Choose your class to join!`;
+    openClassPicker(clean, false);
   }
 }
 
@@ -1279,14 +1505,38 @@ function animate() {
       }
     }
 
-    if (localPlayer.isLocked() && localPlayer.getActiveItem() === 'pickaxe') {
+    const activeItem = localPlayer.getActiveItem();
+    if (localPlayer.isLocked() && activeItem === 'pickaxe') {
       const { origin, dir } = localPlayer.getAimRay();
-      const target = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
+      const target = activeCave.raycastMineCone(origin, dir, characterSheet.stats.mineReach);
       crosshair.classList.toggle('can-mine', Boolean(target));
+      crosshair.classList.remove('can-heal', 'can-grapple');
       updateMineHighlight(target);
-    } else {
-      crosshair.classList.remove('can-mine');
+    } else if (localPlayer.isLocked() && activeItem === 'heal') {
+      const { origin, dir } = localPlayer.getAimRay();
+      const ally = raycastAllyPlayer(origin, dir, characterSheet.stats.healRange);
+      crosshair.classList.toggle('can-heal', Boolean(ally));
+      crosshair.classList.remove('can-mine', 'can-grapple');
       clearMineHighlight();
+    } else if (localPlayer.isLocked() && activeItem === 'grapple') {
+      const { origin, dir } = localPlayer.getAimRay();
+      const gHit = activeCave.raycastTerrainHit(origin, dir, characterSheet.stats.grappleRange);
+      crosshair.classList.toggle('can-grapple', Boolean(gHit));
+      crosshair.classList.remove('can-mine', 'can-heal');
+      clearMineHighlight();
+    } else {
+      crosshair.classList.remove('can-mine', 'can-heal', 'can-grapple');
+      clearMineHighlight();
+    }
+
+    // Update local Royal Hunter's 2D Grapple Hook sprite & 3D taut rope
+    const gState = localPlayer.getGrappleState();
+    if (gState.active) {
+      const handAnchor = camera.position.clone()
+        .add(new THREE.Vector3(0.24, -0.22, -0.32).applyQuaternion(camera.quaternion));
+      localGrappleVis.setEndpoints(handAnchor, gState.hookPos, true);
+    } else {
+      localGrappleVis.setEndpoints(localPlayer.position, localPlayer.position, false);
     }
 
     if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
@@ -1355,9 +1605,10 @@ function animate() {
       cameraPos: camera.position,
     });
 
-    // Resolve local player 3D collision against every active slime's 3D body shape
+    // Resolve local player 3D collision against every active slime's 3D body shape (scaled to player class!)
     if (!localPlayer.isDead()) {
-      enemyManager.resolvePlayerVsEnemies(localPlayer.position, localPlayer.velocity);
+      const body = characterSheet.getBody();
+      enemyManager.resolvePlayerVsEnemies(localPlayer.position, localPlayer.velocity, body.radius, body.height);
     }
 
     // Authoritative Host broadcasts compact slime state on dedicated enemy channel (15Hz P2P / 10Hz Relay)
@@ -1374,6 +1625,7 @@ function animate() {
     for (const rp of remotePlayers.values()) {
       rp.updateLighting(activeLights);
     }
+    localGrappleVis.updateLighting(activeLights);
 
     // Update client-side 2D Aseprite GIF first-person viewmodel overlay
     const vmState = localPlayer.getViewmodelState();

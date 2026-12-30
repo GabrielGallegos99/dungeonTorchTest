@@ -517,12 +517,9 @@ export function createEnemyManager(scene) {
   }
 
   /**
-   * Solid 3D collision between the local player capsule and every active slime's 3D shape.
+   * Solid 3D collision between the local player capsule (scaled to player class!) and every active slime.
    */
-  function resolvePlayerVsEnemies(playerPos, playerVel) {
-    const playerR = 0.38;
-    const playerH = 1.65;
-
+  function resolvePlayerVsEnemies(playerPos, playerVel, playerR = 0.38, playerH = 1.68) {
     for (const s of slimes.values()) {
       const dx = playerPos.x - s.pos.x;
       const dz = playerPos.z - s.pos.z;
