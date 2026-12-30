@@ -2102,6 +2102,12 @@ export function generateCave(seedString) {
     });
   }
 
+  // Ground the Bottom Mega-Cavern Arena Slime Spawner cleanly on the open Arena floor
+  const spawnerWX = gridToWorldX(ax);
+  const spawnerWZ = gridToWorldZ(az - 9);
+  const spawnerWY = findFloorY(spawnerWX, spawnerWZ, gridToWorldY(ay + 5));
+  const slimeSpawnerPos = new THREE.Vector3(spawnerWX, spawnerWY, spawnerWZ);
+
   // --- Smoothed Invisible Collision-Net Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
@@ -2276,6 +2282,404 @@ export function generateCave(seedString) {
     return { grounded, groundNormalY };
   }
 
+  // --- Generalized Per-Archetype 3D Enemy Collision (adjusted to each enemy sprite's radius & height) ---
+  function resolveEntityCapsule(pos, vel, wasGrounded, radius = 0.34, height = 0.58) {
+    let grounded = false;
+    let groundNormalY = 1.0;
+    let hitWall = false;
+
+    // Upper sphere(s) for taller enemies (skipped for short compact enemies like Slimes!)
+    if (height > radius * 2.15) {
+      const topY = height - radius;
+      for (let iter = 0; iter < 3; iter++) {
+        _sc.set(pos.x, pos.y + topY, pos.z);
+        sampleCollisionNormal(_sc.x, _sc.y, _sc.z, _n);
+        const pen = sampleCollisionDensity(_sc.x - _n.x * radius, _sc.y - _n.y * radius, _sc.z - _n.z * radius) - VISUAL_MARGIN;
+        if (pen > 0.002) {
+          const push = Math.min(0.18, pen * 0.38);
+          pos.addScaledVector(_n, push);
+          if (_n.y < WALKABLE_NORMAL_Y && _n.y > -0.6) hitWall = true;
+          const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
+          if (vn < 0) {
+            vel.x -= _n.x * vn;
+            vel.y -= _n.y * vn;
+            vel.z -= _n.z * vn;
+          }
+        }
+      }
+    }
+
+    // Primary lower sphere (resolves floor, slopes, walls & low ceilings cleanly)
+    for (let iter = 0; iter < 4; iter++) {
+      _sc.set(pos.x, pos.y + radius, pos.z);
+      sampleCollisionNormal(_sc.x, _sc.y, _sc.z, _n);
+      const pen = sampleCollisionDensity(_sc.x - _n.x * radius, _sc.y - _n.y * radius, _sc.z - _n.z * radius) - VISUAL_MARGIN;
+
+      if (pen > 0.002) {
+        const push = Math.min(0.18, pen * 0.38);
+        if (_n.y >= WALKABLE_NORMAL_Y) {
+          pos.y += push / Math.max(0.45, _n.y);
+          grounded = true;
+          groundNormalY = _n.y;
+          if (vel.y < 0) vel.y = 0;
+        } else {
+          pos.addScaledVector(_n, push);
+          if (_n.y > -0.55) hitWall = true;
+          const vn = vel.x * _n.x + vel.y * _n.y + vel.z * _n.z;
+          if (vn < 0) {
+            vel.x -= _n.x * vn;
+            vel.y -= _n.y * vn;
+            vel.z -= _n.z * vn;
+          }
+        }
+      } else {
+        if (pen > -0.035 && _n.y >= WALKABLE_NORMAL_Y && vel.y <= 0.12) {
+          grounded = true;
+          groundNormalY = _n.y;
+          if (vel.y < 0) vel.y = 0;
+        }
+        break;
+      }
+    }
+
+    // Floor snap when walking down ramps/slopes
+    const horizSpeed = Math.hypot(vel.x, vel.z);
+    if (!grounded && wasGrounded && vel.y <= 0.15 && horizSpeed > 0.05) {
+      const maxSnap = 0.22;
+      sampleCollisionNormal(pos.x, pos.y + radius, pos.z, _n);
+      if (_n.y >= WALKABLE_NORMAL_Y) {
+        const footAt = (y) => sampleCollisionDensity(
+          pos.x - _n.x * radius,
+          y + radius - _n.y * radius,
+          pos.z - _n.z * radius
+        ) - VISUAL_MARGIN;
+        if (footAt(pos.y - maxSnap) > 0) {
+          let lo = pos.y - maxSnap;
+          let hi = pos.y;
+          for (let k = 0; k < 5; k++) {
+            const mid = (lo + hi) * 0.5;
+            if (footAt(mid) > 0) lo = mid;
+            else hi = mid;
+          }
+          pos.y = hi;
+          vel.y = 0;
+          grounded = true;
+          groundNormalY = _n.y;
+        }
+      }
+    }
+
+    // Solid 3D collision against POI Closed Chests
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      const dx = pos.x - c.pos.x;
+      const dz = pos.z - c.pos.z;
+      const minDist = c.radius + radius;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= minDist * minDist) continue;
+
+      const topY = c.pos.y + c.height;
+      if (pos.y >= topY - 0.24 && pos.y <= topY + 0.08 && vel.y <= 0.15) {
+        pos.y = topY;
+        vel.y = 0;
+        grounded = true;
+        groundNormalY = 1.0;
+      } else if (pos.y < topY - 0.20 && pos.y + height > c.pos.y) {
+        const d = Math.sqrt(d2);
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        const push = minDist - d;
+        pos.x += nx * push;
+        pos.z += nz * push;
+        hitWall = true;
+        const vn = vel.x * nx + vel.z * nz;
+        if (vn < 0) {
+          vel.x -= nx * vn;
+          vel.z -= nz * vn;
+        }
+      }
+    }
+
+    return { grounded, groundNormalY, hitWall };
+  }
+
+  // =========================================================================
+  // ZERO-GC DIRECT SURFACE-VOXEL 3D A* PATHFINDER (Live Destructible Terrain!)
+  //   - Queries collisionDensity directly so mined tunnels & blast craters
+  //     become navigable immediately with zero NavMesh baking!
+  //   - Supports flat moves, step-ups (+1), slime jump-ups (+2), and drop-downs (-1..-4).
+  // =========================================================================
+  const pfVisitedGen = new Int32Array(totalCells);
+  const pfClosedGen = new Int32Array(totalCells);
+  const pfParent = new Int32Array(totalCells);
+  const pfG = new Float32Array(totalCells);
+  const PF_HEAP_CAP = 4096;
+  const pfHeapNodes = new Int32Array(PF_HEAP_CAP);
+  const pfHeapF = new Float32Array(PF_HEAP_CAP);
+  let pfGen = 0;
+
+  const PF_DIRS = [
+    [1, 0, 1.0], [-1, 0, 1.0], [0, 1, 1.0], [0, -1, 1.0],
+    [1, 1, 1.414], [-1, 1, 1.414], [1, -1, 1.414], [-1, -1, 1.414],
+  ];
+
+  function isCellOpen(gx, gy, gz) {
+    if (gx < 2 || gx > SIZE_X - 3 || gy < 2 || gy > SIZE_Y - 3 || gz < 2 || gz > SIZE_Z - 3) return false;
+    return collisionDensity[idx(gx, gy, gz)] <= 0;
+  }
+
+  function isWalkableVoxel(gx, gy, gz, clearanceY = 1) {
+    if (gx < 2 || gx > SIZE_X - 3 || gy < 3 || gy > SIZE_Y - 4 || gz < 2 || gz > SIZE_Z - 3) return false;
+    // Must have solid support directly beneath
+    if (collisionDensity[idx(gx, gy - 1, gz)] <= 0) return false;
+    // Must have open air at body + clearance height
+    for (let cy = 0; cy < clearanceY; cy++) {
+      if (collisionDensity[idx(gx, gy + cy, gz)] > 0) return false;
+    }
+    return true;
+  }
+
+  function snapToWalkableVoxel(wx, wy, wz, clearanceY = 1) {
+    const cx = Math.max(2, Math.min(SIZE_X - 3, Math.round(worldToGridX(wx))));
+    const cy = Math.max(3, Math.min(SIZE_Y - 4, Math.round(worldToGridY(wy))));
+    const cz = Math.max(2, Math.min(SIZE_Z - 3, Math.round(worldToGridZ(wz))));
+
+    for (let r = 0; r <= 2; r++) {
+      for (let dy = 0; dy <= 4; dy++) {
+        const yOffsets = dy === 0 ? [0] : [-dy, dy];
+        for (const yo of yOffsets) {
+          const ty = cy + yo;
+          if (ty < 3 || ty > SIZE_Y - 4) continue;
+          for (let dz = -r; dz <= r; dz++) {
+            for (let dx = -r; dx <= r; dx++) {
+              if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+              if (isWalkableVoxel(cx + dx, ty, cz + dz, clearanceY)) {
+                return idx(cx + dx, ty, cz + dz);
+              }
+            }
+          }
+        }
+      }
+    }
+    return -1;
+  }
+
+  function findVoxelPath(startPos, goalPos, {
+    clearanceY = 1,
+    maxJumpUp = 2,
+    maxDropDown = 4,
+    maxExpansions = 550,
+  } = {}) {
+    const startIdx = snapToWalkableVoxel(startPos.x, startPos.y + 0.25, startPos.z, clearanceY);
+    const goalIdx = snapToWalkableVoxel(goalPos.x, goalPos.y + 0.25, goalPos.z, clearanceY);
+    if (startIdx < 0 || goalIdx < 0) return null;
+    if (startIdx === goalIdx) return [{ x: goalPos.x, y: goalPos.y, z: goalPos.z, jump: false }];
+
+    pfGen++;
+    if (pfGen >= 0x7ffffff0) {
+      pfVisitedGen.fill(0);
+      pfClosedGen.fill(0);
+      pfGen = 1;
+    }
+    const gen = pfGen;
+
+    const goalY = Math.floor(goalIdx / SY_STRIDE);
+    const goalRem = goalIdx - goalY * SY_STRIDE;
+    const goalZ = Math.floor(goalRem / SIZE_X);
+    const goalX = goalRem - goalZ * SIZE_X;
+
+    let heapLen = 0;
+    function heapPush(node, fVal) {
+      if (heapLen >= PF_HEAP_CAP - 1) return;
+      let i = heapLen++;
+      pfHeapNodes[i] = node;
+      pfHeapF[i] = fVal;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (pfHeapF[p] <= pfHeapF[i]) break;
+        const tn = pfHeapNodes[p]; pfHeapNodes[p] = pfHeapNodes[i]; pfHeapNodes[i] = tn;
+        const tf = pfHeapF[p]; pfHeapF[p] = pfHeapF[i]; pfHeapF[i] = tf;
+        i = p;
+      }
+    }
+
+    function heapPop() {
+      const top = pfHeapNodes[0];
+      heapLen--;
+      if (heapLen > 0) {
+        pfHeapNodes[0] = pfHeapNodes[heapLen];
+        pfHeapF[0] = pfHeapF[heapLen];
+        let i = 0;
+        while (true) {
+          const l = (i << 1) + 1;
+          const r = l + 1;
+          let smallest = i;
+          if (l < heapLen && pfHeapF[l] < pfHeapF[smallest]) smallest = l;
+          if (r < heapLen && pfHeapF[r] < pfHeapF[smallest]) smallest = r;
+          if (smallest === i) break;
+          const tn = pfHeapNodes[i]; pfHeapNodes[i] = pfHeapNodes[smallest]; pfHeapNodes[smallest] = tn;
+          const tf = pfHeapF[i]; pfHeapF[i] = pfHeapF[smallest]; pfHeapF[smallest] = tf;
+          i = smallest;
+        }
+      }
+      return top;
+    }
+
+    const heuristic = (x, y, z) =>
+      1.18 * Math.hypot((x - goalX) * VX, (y - goalY) * VY, (z - goalZ) * VZ);
+
+    const startY = Math.floor(startIdx / SY_STRIDE);
+    const startRem = startIdx - startY * SY_STRIDE;
+    const startZ = Math.floor(startRem / SIZE_X);
+    const startX = startRem - startZ * SIZE_X;
+
+    pfVisitedGen[startIdx] = gen;
+    pfParent[startIdx] = -1;
+    pfG[startIdx] = 0;
+    const startH = heuristic(startX, startY, startZ);
+    heapPush(startIdx, startH);
+
+    let bestNode = startIdx;
+    let bestH = startH;
+    let expansions = 0;
+
+    while (heapLen > 0 && expansions < maxExpansions) {
+      const cur = heapPop();
+      if (pfClosedGen[cur] === gen) continue;
+      pfClosedGen[cur] = gen;
+      expansions++;
+
+      if (cur === goalIdx) {
+        bestNode = cur;
+        break;
+      }
+
+      const cy = Math.floor(cur / SY_STRIDE);
+      const rem = cur - cy * SY_STRIDE;
+      const cz = Math.floor(rem / SIZE_X);
+      const cx = rem - cz * SIZE_X;
+      const curG = pfG[cur];
+
+      const ch = heuristic(cx, cy, cz);
+      if (ch < bestH) {
+        bestH = ch;
+        bestNode = cur;
+      }
+
+      for (let d = 0; d < 8; d++) {
+        const dx = PF_DIRS[d][0];
+        const dz = PF_DIRS[d][1];
+        const baseStepCost = PF_DIRS[d][2];
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 2 || nx > SIZE_X - 3 || nz < 2 || nz > SIZE_Z - 3) continue;
+
+        // Avoid diagonal squeezing between two solid wall corners
+        if (dx !== 0 && dz !== 0) {
+          if (!isCellOpen(cx + dx, cy, cz) && !isCellOpen(cx, cy, cz + dz)) continue;
+        }
+
+        let targetY = -1;
+        let moveExtraCost = 0;
+
+        // 1. Flat walk (dy = 0)
+        if (isWalkableVoxel(nx, cy, nz, clearanceY)) {
+          targetY = cy;
+        }
+        // 2. Step-up / Jump-up (+1 .. +maxJumpUp)
+        else {
+          for (let up = 1; up <= maxJumpUp; up++) {
+            // Ensure vertical jump headroom above current cell
+            if (!isCellOpen(cx, cy + up, cz)) break;
+            if (isWalkableVoxel(nx, cy + up, nz, clearanceY)) {
+              targetY = cy + up;
+              moveExtraCost = up === 1 ? 0.35 : 0.85 * up;
+              break;
+            }
+          }
+          // 3. Drop-down (-1 .. -maxDropDown) if horizontal entry is open air
+          if (targetY < 0 && isCellOpen(nx, cy, nz)) {
+            for (let dn = 1; dn <= maxDropDown; dn++) {
+              const ty = cy - dn;
+              if (ty < 3) break;
+              if (isWalkableVoxel(nx, ty, nz, clearanceY)) {
+                targetY = ty;
+                moveExtraCost = 0.2 * dn;
+                break;
+              }
+              if (!isCellOpen(nx, ty, nz)) break;
+            }
+          }
+        }
+
+        if (targetY < 0) continue;
+
+        const nIdx = idx(nx, targetY, nz);
+        if (pfClosedGen[nIdx] === gen) continue;
+
+        const nextG = curG + baseStepCost * VX + moveExtraCost;
+        if (pfVisitedGen[nIdx] !== gen || nextG < pfG[nIdx]) {
+          pfVisitedGen[nIdx] = gen;
+          pfParent[nIdx] = cur;
+          pfG[nIdx] = nextG;
+          heapPush(nIdx, nextG + heuristic(nx, targetY, nz));
+        }
+      }
+    }
+
+    if (bestNode === startIdx) return null;
+
+    // Reconstruct path from bestNode back to startIdx
+    const rawCells = [];
+    let walk = bestNode;
+    let safety = 0;
+    while (walk !== -1 && walk !== startIdx && safety++ < 256) {
+      rawCells.push(walk);
+      walk = pfParent[walk];
+    }
+    rawCells.reverse();
+    if (rawCells.length === 0) return null;
+
+    // Convert grid cells to thinned 3D world waypoints (preserving every jump/turn!)
+    const waypoints = [];
+    let prevGx = startX, prevGy = startY, prevGz = startZ;
+    let prevDirX = 0, prevDirZ = 0;
+
+    for (let k = 0; k < rawCells.length; k++) {
+      const ci = rawCells[k];
+      const gy = Math.floor(ci / SY_STRIDE);
+      const rem = ci - gy * SY_STRIDE;
+      const gz = Math.floor(rem / SIZE_X);
+      const gx = rem - gz * SIZE_X;
+
+      const dGx = gx - prevGx;
+      const dGy = gy - prevGy;
+      const dGz = gz - prevGz;
+      const isJump = dGy >= 1;
+      const isLast = k === rawCells.length - 1;
+
+      const sameFlatDir = !isJump && dGy === 0 && dGx === prevDirX && dGz === prevDirZ && waypoints.length > 0 && !waypoints[waypoints.length - 1].jump;
+
+      const wx = gridToWorldX(gx);
+      const wz = gridToWorldZ(gz);
+      const wy = gridToWorldY(gy - 0.5);
+
+      if (sameFlatDir && !isLast) {
+        // Extend previous straight waypoint instead of cluttering with collinear points
+        waypoints[waypoints.length - 1].x = wx;
+        waypoints[waypoints.length - 1].y = wy;
+        waypoints[waypoints.length - 1].z = wz;
+      } else {
+        waypoints.push({ x: wx, y: wy, z: wz, jump: isJump });
+      }
+
+      prevGx = gx; prevGy = gy; prevGz = gz;
+      prevDirX = dGx; prevDirZ = dGz;
+    }
+
+    return waypoints;
+  }
+
   const _projNorm = new THREE.Vector3();
   function stepTorchProjectile(pos, vel, dt) {
     const radius = 0.24;
@@ -2370,6 +2774,7 @@ export function generateCave(seedString) {
     spawnPoints,
     naturalTorches,
     chests,
+    slimeSpawnerPos,
     buildNextChunks,
     ensureChunksNear,
     getCellsSurfaceHighlight,
@@ -2384,6 +2789,8 @@ export function generateCave(seedString) {
     hasWalkableSupport,
     canJumpOffTerrain,
     resolvePlayerCapsule,
+    resolveEntityCapsule,
+    findVoxelPath,
     stepTorchProjectile,
     stepFireballProjectile,
     dispose() {

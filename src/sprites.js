@@ -453,6 +453,8 @@ let _worldTorchFrames = null;
 let _fireballFrames = null;
 let _chestTexture = null;
 let _explosionFrames = null;
+let _slimeFrames = null;
+let _spawnerFrames = null;
 let _chipTextures = new Map();
 let _playerTextures = new Map();
 
@@ -782,6 +784,156 @@ export function getRemotePlayerTexture(cloakColor, pose = 'idle', heldItem = 't'
   const tex = canvasToSpriteTexture(c);
   _playerTextures.set(key, tex);
   return tex;
+}
+
+/**
+ * Pixel-art Green Slime 2D sprite animation sets (32x32, crisp retro outline & jelly sheen):
+ *  - crawl:   4 frames (inching squish-and-glide)
+ *  - prepare: 3 frames (coiling flat squash telegraph before leaping)
+ *  - jump:    3 frames (ascent stretch, apex hover, descent brace)
+ */
+export function getGreenSlimeTextures() {
+  if (_slimeFrames) return _slimeFrames;
+
+  function drawSlimeFrame(rx, ry, cy, opts = {}) {
+    const {
+      eyeSquint = false,
+      brightCore = false,
+      trailDrop = false,
+      jitterX = 0,
+      shadowScale = 1.0,
+    } = opts;
+
+    const c = makePixelCanvas(32, 32, (ctx) => {
+      const cx = 16 + jitterX;
+
+      // Ground contact shadow (shrinks when airborne)
+      if (shadowScale > 0.1) {
+        const sw = Math.round(rx * 1.65 * shadowScale);
+        pxRect(ctx, cx - sw * 0.5, 28, sw, 2, 'rgba(6, 12, 8, 0.52)');
+      }
+
+      // Draw organic jelly dome with 1px dark retro outline + 4-tone emerald shading
+      for (let y = 1; y < 31; y++) {
+        for (let x = 1; x < 31; x++) {
+          const dx = (x - cx + 0.5) / rx;
+          // Flatter bottom, rounder top dome for authentic slime silhouette
+          const dyRaw = y - cy + 0.5;
+          const effRy = dyRaw > 0 ? ry * 0.62 : ry;
+          const dy = dyRaw / effRy;
+          const dist = Math.hypot(dx, dy);
+
+          if (dist > 1.08) continue;
+
+          if (dist > 0.92) {
+            ctx.fillStyle = '#0c2411'; // Crisp dark emerald outline
+          } else if (dyRaw > effRy * 0.25) {
+            ctx.fillStyle = '#1b7a2c'; // Shaded dense jelly base
+          } else if (dx < -0.12 && dy < -0.18 && dist < 0.72) {
+            ctx.fillStyle = brightCore ? '#d4ffba' : '#8cff84'; // Glossy specular dome highlight
+          } else if (brightCore && dist < 0.55) {
+            ctx.fillStyle = '#7bf56e'; // Charged glowing core while coiling to jump
+          } else if (dy < -0.05) {
+            ctx.fillStyle = '#4ad457'; // Bright upper emerald jelly
+          } else {
+            ctx.fillStyle = '#2db042'; // Rich mid green slime body
+          }
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+
+      // Specular gleam pixel dot on upper-left brow
+      pxRect(ctx, cx - rx * 0.48, cy - ry * 0.55, 2, 2, '#dcffd1');
+
+      // Cute intense retro pixel eyes
+      const eyeY = Math.round(cy - ry * 0.14);
+      const eyeSep = Math.max(3, Math.round(rx * 0.34));
+      const eyeH = eyeSquint ? 2 : 3;
+      pxRect(ctx, cx - eyeSep - 1, eyeY, 2, eyeH, '#09170c');
+      pxRect(ctx, cx + eyeSep - 1, eyeY, 2, eyeH, '#09170c');
+      // Tiny white eye glint
+      pxRect(ctx, cx - eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
+      pxRect(ctx, cx + eyeSep - 1, eyeY, 1, 1, '#e8ffe4');
+
+      // Trailing ooze droplets when leaping or inching
+      if (trailDrop) {
+        pxRect(ctx, cx - 4, Math.min(29, cy + ry * 0.75), 2, 2, '#2db042');
+        pxRect(ctx, cx + 3, Math.min(30, cy + ry * 0.85), 2, 2, '#4ad457');
+      }
+    });
+
+    return canvasToSpriteTexture(c);
+  }
+
+  _slimeFrames = {
+    crawl: [
+      drawSlimeFrame(10.0, 9.2, 23.0, { shadowScale: 1.0 }),
+      drawSlimeFrame(11.6, 7.6, 24.0, { shadowScale: 1.1, trailDrop: true }),
+      drawSlimeFrame(8.8, 10.6, 22.0, { shadowScale: 0.92 }),
+      drawSlimeFrame(10.6, 8.6, 23.4, { shadowScale: 1.02 }),
+    ],
+    prepare: [
+      drawSlimeFrame(11.4, 7.6, 24.0, { eyeSquint: true, shadowScale: 1.1 }),
+      drawSlimeFrame(12.6, 6.2, 25.0, { eyeSquint: true, brightCore: true, jitterX: -1, shadowScale: 1.18 }),
+      drawSlimeFrame(13.4, 5.2, 25.8, { eyeSquint: true, brightCore: true, jitterX: 1, shadowScale: 1.24 }),
+    ],
+    jump: [
+      // Ascent: stretched tall launching up
+      drawSlimeFrame(7.8, 12.6, 16.5, { trailDrop: true, brightCore: true, shadowScale: 0.45 }),
+      // Apex: buoyant mid-air blob
+      drawSlimeFrame(9.4, 9.8, 15.0, { shadowScale: 0.35 }),
+      // Descent: bracing wide for impact
+      drawSlimeFrame(11.2, 8.2, 19.0, { eyeSquint: true, shadowScale: 0.65 }),
+    ],
+  };
+
+  return _slimeFrames;
+}
+
+/**
+ * 4-frame animated 2D Slime Spawner sprite (ancient mossy stone ooze pool / summoning rune).
+ */
+export function getSlimeSpawnerTextures() {
+  if (_spawnerFrames) return _spawnerFrames;
+  _spawnerFrames = [0, 1, 2, 3].map((frame) => {
+    const c = makePixelCanvas(36, 36, (ctx) => {
+      // Dark stone pedestal ring base (isometric basin)
+      pxRect(ctx, 4, 24, 28, 7, '#16181e');
+      pxRect(ctx, 6, 23, 24, 7, '#454a54');
+      pxRect(ctx, 8, 24, 20, 4, '#626875');
+      // Carved stone rune prongs on left & right sides
+      pxRect(ctx, 5, 16, 4, 10, '#2a2e36');
+      pxRect(ctx, 6, 17, 2, 8, '#5a606e');
+      pxRect(ctx, 27, 16, 4, 10, '#2a2e36');
+      pxRect(ctx, 28, 17, 2, 8, '#5a606e');
+
+      // Bubbling glowing green ooze pool inside the basin
+      pxRect(ctx, 8, 21, 20, 5, '#19752a');
+      pxRect(ctx, 10, 20, 16, 5, '#39c94e');
+      pxRect(ctx, 12, 21, 12, 3, '#8cff84');
+
+      // Animated rising green ooze bubbles & glow wisps
+      const b1Y = 17 - ((frame * 3) % 10);
+      const b2Y = 15 - (((frame + 2) * 3) % 10);
+      const b3Y = 19 - (((frame + 1) * 2) % 8);
+
+      pxRect(ctx, 12, b1Y, 4, 4, '#1b7a2c');
+      pxRect(ctx, 13, b1Y + 1, 2, 2, '#9bff8f');
+
+      pxRect(ctx, 20, b2Y, 3, 3, '#2db042');
+      pxRect(ctx, 21, b2Y, 1, 1, '#dcffd1');
+
+      pxRect(ctx, 16, b3Y, 4, 3, '#4ad457');
+      pxRect(ctx, 17, b3Y, 2, 1, '#d4ffba');
+
+      // Glowing green rune accents on the stone prongs
+      const glow = frame % 2 === 0 ? '#8cff84' : '#39c94e';
+      pxRect(ctx, 6, 19, 2, 2, glow);
+      pxRect(ctx, 28, 19, 2, 2, glow);
+    });
+    return canvasToSpriteTexture(c);
+  });
+  return _spawnerFrames;
 }
 
 // ============================================================================

@@ -155,6 +155,16 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
     return null;
   }
 
+  function getTargetInfo() {
+    if (!root.visible) return null;
+    return {
+      x: root.position.x,
+      y: root.position.y,
+      z: root.position.z,
+      dead: isDead,
+    };
+  }
+
   function dispose() {
     spriteMat.dispose();
   }
@@ -167,6 +177,7 @@ export function createRemotePlayer({ cloakColor = 0x4f5b6e } = {}) {
     update,
     updateLighting,
     getActiveLightInfo,
+    getTargetInfo,
     dispose,
   };
 }

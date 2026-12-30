@@ -4,6 +4,7 @@ import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { createTorch, createFireball, createClosedChestSprite, createExplosionEffect, createHitChipsEffect } from './torch.js';
 import { createViewmodelOverlay } from './sprites.js';
+import { createEnemyManager } from './enemies.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
 import { createSoundEngine } from './audio.js';
 
@@ -196,7 +197,18 @@ const remotePlayers = new Map(); // peerId -> RemotePlayer instance
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
+const enemyManager = createEnemyManager(scene);
 const activeEffects = [];
+
+// Deterministic Listen-Host election: lowest sorted peer ID in the room simulates enemy AI & spawners!
+function isSimulationAuthority() {
+  if (!net || remotePlayers.size === 0) return true;
+  const selfId = net.selfId;
+  for (const pid of remotePlayers.keys()) {
+    if (pid < selfId) return false;
+  }
+  return true;
+}
 
 // Authoritative voxel-state registry: guarantees 100% identical terrain across all 4 players!
 const appliedOpIds = new Set();
@@ -271,6 +283,8 @@ function clearWorldEntities() {
     ch.dispose();
   }
   worldChests.length = 0;
+
+  enemyManager.clear();
 
   // Finish & free any remaining particle effects cleanly
   for (const eff of activeEffects) {
@@ -715,6 +729,11 @@ function buildCave(seedNum) {
     }
   }
 
+  // Activate the Bottom Mega-Cavern Arena Slime Spawner (spawns a green slime every 10s!)
+  if (activeCave.slimeSpawnerPos) {
+    enemyManager.setupSpawner(activeCave.slimeSpawnerPos);
+  }
+
   const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
   const sp = activeCave.spawnPoints[slotIndex] || activeCave.spawnPoints[0];
   originalSpawn = { pos: sp.pos.clone(), yaw: sp.yaw };
@@ -807,6 +826,10 @@ function handleGameEvent(evt, senderId) {
     applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
+  } else if (evt.kind === 'enemy_sync' && evt.seedNum === caveSeedNum) {
+    if (!isSimulationAuthority()) {
+      enemyManager.applySyncSnapshot(evt.e);
+    }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
       activeCave.applyVoxelDeltas(evt.d);
@@ -1105,8 +1128,10 @@ if (urlRoom) {
 const clock = new THREE.Clock();
 let netAccumulator = 0;
 let helloAccumulator = 0;
+let enemySyncAccumulator = 0;
 const P2P_SEND_INTERVAL = 1 / 20;
 const RELAY_SEND_INTERVAL = 1 / 15;
+const ENEMY_SYNC_INTERVAL = 1 / 12;
 
 function animate() {
   requestAnimationFrame(animate);
@@ -1251,6 +1276,44 @@ function animate() {
           b: 0.15,
         });
       }
+    }
+    const spawnerLight = enemyManager.getSpawnerLightInfo();
+    if (spawnerLight) activeLights.push(spawnerLight);
+
+    // Gather all active players (local + remote partners) so slimes pursue the nearest alive explorer
+    const allPlayers = [{
+      x: localPlayer.position.x,
+      y: localPlayer.position.y,
+      z: localPlayer.position.z,
+      dead: localPlayer.isDead(),
+    }];
+    for (const rp of remotePlayers.values()) {
+      const info = rp.getTargetInfo();
+      if (info) allPlayers.push(info);
+    }
+
+    const auth = isSimulationAuthority();
+    enemyManager.update(dt, elapsed, {
+      cave: activeCave,
+      players: allPlayers,
+      isAuthority: auth,
+      lightSources: activeLights,
+    });
+
+    // Resolve local player 3D collision against every active slime's 3D body shape
+    if (!localPlayer.isDead()) {
+      enemyManager.resolvePlayerVsEnemies(localPlayer.position, localPlayer.velocity);
+    }
+
+    // Host broadcasts compact slime state snapshots (~12 Hz) when co-op partners are connected
+    enemySyncAccumulator += dt;
+    if (auth && net && remotePlayers.size > 0 && enemySyncAccumulator >= ENEMY_SYNC_INTERVAL) {
+      enemySyncAccumulator = 0;
+      net.sendEvent({
+        kind: 'enemy_sync',
+        seedNum: caveSeedNum,
+        e: enemyManager.getSyncSnapshot(),
+      });
     }
 
     for (const ch of worldChests) {
