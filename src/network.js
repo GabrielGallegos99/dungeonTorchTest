@@ -112,6 +112,7 @@ export function createRoomConnection(roomCode, callbacks) {
   // --- Layer 1: Trystero WebRTC P2P over MQTT signaling ---
   let room = null;
   let sendStateP2P = null;
+  let sendEnemiesP2P = null;
   let sendSeedP2P = null;
   let sendHelloP2P = null;
   let sendEventP2P = null;
@@ -133,10 +134,12 @@ export function createRoomConnection(roomCode, callbacks) {
     );
 
     const [txState, rxState] = room.makeAction('state');
+    const [txEnemies, rxEnemies] = room.makeAction('enm');
     const [txSeed, rxSeed] = room.makeAction('seed');
     const [txHello, rxHello] = room.makeAction('hello');
     const [txEvent, rxEvent] = room.makeAction('evt');
     sendStateP2P = txState;
+    sendEnemiesP2P = txEnemies;
     sendSeedP2P = txSeed;
     sendHelloP2P = txHello;
     sendEventP2P = txEvent;
@@ -147,6 +150,15 @@ export function createRoomConnection(roomCode, callbacks) {
       p2pPeerIds.add(sid);
       if (markPeer(sid, 'WebRTC P2P')) {
         callbacks.onRemoteState?.(sid, payload);
+      }
+    });
+
+    rxEnemies((payload, peerId) => {
+      const sid = payload?.id || peerId;
+      if (!payload || sid === selfId) return;
+      p2pPeerIds.add(sid);
+      if (markPeer(sid, 'WebRTC P2P')) {
+        callbacks.onEnemySync?.(sid, payload);
       }
     });
 
@@ -251,8 +263,10 @@ export function createRoomConnection(roomCode, callbacks) {
 
       if (msg.t === 's') {
         if (markPeer(msg.id, label)) callbacks.onRemoteState?.(msg.id, msg.d);
+      } else if (msg.t === 'm') {
+        if (markPeer(msg.id, label)) callbacks.onEnemySync?.(msg.id, msg.d);
       } else if (msg.t === 'h') {
-        if (markPeer(msg.id, label)) callbacks.onPeerHello?.(msg.id, { id: msg.id, seedNum: msg.n });
+        if (markPeer(msg.id, label)) callbacks.onPeerHello?.(msg.id, { id: msg.id, seedNum: msg.n, host: Boolean(msg.r) });
       } else if (msg.t === 'c') {
         if (markPeer(msg.id, label)) callbacks.onSeedSync?.(msg.n);
       } else if (msg.t === 'e') {
@@ -302,6 +316,8 @@ export function createRoomConnection(roomCode, callbacks) {
 
       if (msg.type === 'state') {
         if (markPeer(msg.id, 'Local Tabs')) callbacks.onRemoteState?.(msg.id, msg.payload);
+      } else if (msg.type === 'enemies') {
+        if (markPeer(msg.id, 'Local Tabs')) callbacks.onEnemySync?.(msg.id, msg.payload);
       } else if (msg.type === 'seed') {
         if (markPeer(msg.id, 'Local Tabs')) callbacks.onSeedSync?.(msg.seedNum);
       } else if (msg.type === 'hello') {
@@ -344,6 +360,19 @@ export function createRoomConnection(roomCode, callbacks) {
     bc?.postMessage({ type: 'state', id: selfId, payload: packet });
   }
 
+  function sendEnemies(payload) {
+    const packet = { id: selfId, ...payload };
+    try {
+      sendEnemiesP2P?.(packet);
+    } catch {
+      // Ignore
+    }
+    if (!isAllPeersP2P()) {
+      publishMqtt({ t: 'm', id: selfId, d: payload });
+    }
+    bc?.postMessage({ type: 'enemies', id: selfId, payload: packet });
+  }
+
   function sendEvent(evt) {
     const enriched = {
       ...evt,
@@ -370,15 +399,15 @@ export function createRoomConnection(roomCode, callbacks) {
     bc?.postMessage({ type: 'seed', id: selfId, seedNum });
   }
 
-  function sendHello(seedNum) {
-    const packet = { id: selfId, seedNum };
+  function sendHello(seedNum, isCreator = false) {
+    const packet = { id: selfId, seedNum, host: Boolean(isCreator) };
     try {
       sendHelloP2P?.(packet);
     } catch {
       // Ignore
     }
-    publishMqtt({ t: 'h', id: selfId, n: seedNum });
-    bc?.postMessage({ type: 'hello', id: selfId, seedNum });
+    publishMqtt({ t: 'h', id: selfId, n: seedNum, r: isCreator ? 1 : 0 });
+    bc?.postMessage({ type: 'hello', id: selfId, seedNum, host: Boolean(isCreator) });
   }
 
   function handleUnload() {
@@ -433,8 +462,10 @@ export function createRoomConnection(roomCode, callbacks) {
     selfId,
     roomCode: normalizedRoom,
     getPeerCount: () => activePeers.size,
+    getPeerIds: () => Array.from(activePeers.keys()),
     isP2PActive: isAllPeersP2P,
     sendState,
+    sendEnemies,
     sendEvent,
     sendSeed,
     sendHello,

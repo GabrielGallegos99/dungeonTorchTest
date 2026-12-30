@@ -47,6 +47,9 @@ export function createEnemyManager(scene) {
 
   const slimes = new Map(); // idNum -> slime instance
   let nextSlimeId = 1;
+  let syncSeq = 0;
+  let lastAppliedHostId = null;
+  let lastAppliedSeq = -1;
 
   // Spawner state
   let spawnerPos = null;
@@ -62,6 +65,9 @@ export function createEnemyManager(scene) {
     }
     slimes.clear();
     nextSlimeId = 1;
+    syncSeq = 0;
+    lastAppliedHostId = null;
+    lastAppliedSeq = -1;
 
     if (spawnerSprite) {
       scene.remove(spawnerSprite);
@@ -143,6 +149,7 @@ export function createEnemyManager(scene) {
       repathTimer: Math.random() * 0.35,
       stuckTimer: 0,
       lastCheckPos: new THREE.Vector3(x, y, z),
+      sinceLastNet: 0,
     };
     slimes.set(id, entity);
     return entity;
@@ -485,11 +492,22 @@ export function createEnemyManager(scene) {
         updateSlimeVisual(s, dt, lightSources, cameraPos);
       }
     } else {
-      // Remote Client Mode: smoothly interpolate authoritative host positions, yaw & animations
-      const alpha = 1 - Math.exp(-14 * dt);
+      // Remote Client Mode: strictly mirror the authoritative Host/Server state!
+      // Gentle bounded velocity prediction between 10-15 Hz snapshots + crisp interpolation.
+      const posAlpha = 1 - Math.exp(-18 * dt);
+      const yawAlpha = 1 - Math.exp(-16 * dt);
       for (const s of slimes.values()) {
-        s.pos.lerp(s.targetPos, alpha);
-        s.yaw = lerpAngle(s.yaw, s.targetYaw, alpha);
+        s.sinceLastNet += dt;
+        if (s.sinceLastNet < 0.14) {
+          s.targetPos.x += s.vel.x * dt;
+          s.targetPos.y += s.vel.y * dt;
+          s.targetPos.z += s.vel.z * dt;
+          if (s.state === SLIME_STATE_JUMP) {
+            s.vel.y -= SLIME_GRAVITY * dt;
+          }
+        }
+        s.pos.lerp(s.targetPos, posAlpha);
+        s.yaw = lerpAngle(s.yaw, s.targetYaw, yawAlpha);
         if (s.state === SLIME_STATE_PREPARE) {
           s.animParam = Math.min(1, s.animParam + dt / PREPARE_DURATION);
         }
@@ -534,8 +552,8 @@ export function createEnemyManager(scene) {
   }
 
   /**
-   * Compact flat snapshot broadcast by Host at ~12 Hz:
-   * [id, x100, y100, z100, state, animParam100, yaw100, ...]
+   * Authoritative Host/Server snapshot broadcast on dedicated enemy channel:
+   * 10 compact ints per slime: [id, x100, y100, z100, vx10, vy10, vz10, state, animParam100, yaw100]
    */
   function getSyncSnapshot() {
     const packed = [];
@@ -545,39 +563,54 @@ export function createEnemyManager(scene) {
         Math.round(s.pos.x * 100),
         Math.round(s.pos.y * 100),
         Math.round(s.pos.z * 100),
+        Math.round(s.vel.x * 10),
+        Math.round(s.vel.y * 10),
+        Math.round(s.vel.z * 10),
         s.state,
         Math.round(s.animParam * 100),
         Math.round(s.yaw * 100)
       );
     }
-    return packed;
+    return { seq: ++syncSeq, e: packed };
   }
 
-  function applySyncSnapshot(packed) {
+  function applySyncSnapshot(packed, seq = 0, hostId = '') {
     if (!Array.isArray(packed)) return;
+    if (hostId && hostId === lastAppliedHostId && seq > 0 && seq <= lastAppliedSeq) {
+      return; // Ignore out-of-order stale snapshot
+    }
+    if (hostId) lastAppliedHostId = hostId;
+    if (seq > 0) lastAppliedSeq = seq;
+
     const seen = new Set();
     let maxId = nextSlimeId - 1;
 
-    for (let k = 0; k + 6 < packed.length; k += 7) {
+    for (let k = 0; k + 9 < packed.length; k += 10) {
       const id = packed[k];
       const x = packed[k + 1] / 100;
       const y = packed[k + 2] / 100;
       const z = packed[k + 3] / 100;
-      const state = packed[k + 4];
-      const animParam = packed[k + 5] / 100;
-      const yaw = packed[k + 6] / 100;
+      const vx = packed[k + 4] / 10;
+      const vy = packed[k + 5] / 10;
+      const vz = packed[k + 6] / 10;
+      const state = packed[k + 7];
+      const animParam = packed[k + 8] / 100;
+      const yaw = packed[k + 9] / 100;
 
       seen.add(id);
       if (id > maxId) maxId = id;
 
       let s = slimes.get(id);
+      const isNew = !s;
       if (!s) {
         s = createSlimeEntity(id, x, y, z);
         s.yaw = yaw;
       }
       s.targetPos.set(x, y, z);
+      s.vel.set(vx, vy, vz);
       s.targetYaw = yaw;
-      if (s.pos.distanceToSquared(s.targetPos) > 16) {
+      s.sinceLastNet = 0;
+      if (isNew || s.pos.distanceToSquared(s.targetPos) > 12.25) {
         s.pos.copy(s.targetPos);
         s.yaw = yaw;
       }

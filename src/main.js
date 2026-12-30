@@ -194,20 +194,58 @@ const PICKAXE_REACH = 2.7; // Reduced by 25% from 3.6m
 const PARTNER_CLOAK_PALETTE = [0x4f5b6e, 0x475e4b, 0x6b454b, 0x6e5c42];
 
 const remotePlayers = new Map(); // peerId -> RemotePlayer instance
+const peerHostFlags = new Map(); // peerId -> boolean (true if room creator)
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
 const enemyManager = createEnemyManager(scene);
 const activeEffects = [];
+let roomJoinedAt = 0;
 
-// Deterministic Listen-Host election: lowest sorted peer ID in the room simulates enemy AI & spawners!
-function isSimulationAuthority() {
-  if (!net || remotePlayers.size === 0) return true;
-  const selfId = net.selfId;
-  for (const pid of remotePlayers.keys()) {
-    if (pid < selfId) return false;
+/**
+ * Single-Authority Simulation Host Election (immune to PC clock skew & join race conditions!):
+ *  1) Room Creator (isHost === true) always outranks joiners (rank 0 vs rank 1).
+ *  2) Ties break deterministically by lowest peerId across all active network peers.
+ *  3) A joining guest (isHost === false) waits up to 6s while connecting so it NEVER
+ *     spawns stray client-side slimes before receiving the authoritative Host's state!
+ */
+function getAuthoritativeHostId() {
+  if (!net) return null;
+  const peers = net.getPeerIds();
+
+  // While a joining client is still establishing relay/P2P connection, defer authority to Host
+  if (!isHost && peers.length === 0 && (performance.now() - roomJoinedAt) < 6000) {
+    return null;
   }
-  return true;
+
+  let bestId = net.selfId;
+  let bestRank = isHost ? 0 : 1;
+
+  for (const pid of peers) {
+    const pRank = peerHostFlags.get(pid) ? 0 : 1;
+    if (pRank < bestRank || (pRank === bestRank && pid < bestId)) {
+      bestId = pid;
+      bestRank = pRank;
+    }
+  }
+  return bestId;
+}
+
+function isSimulationAuthority() {
+  if (!net) return true;
+  const authId = getAuthoritativeHostId();
+  return authId !== null && authId === net.selfId;
+}
+
+function pushAuthoritativeEnemies() {
+  if (!net || !inGame || !isSimulationAuthority()) return;
+  const snap = enemyManager.getSyncSnapshot();
+  net.sendEnemies({
+    seedNum: caveSeedNum,
+    host: isHost ? 1 : 0,
+    seq: snap.seq,
+    e: snap.e,
+  });
 }
 
 // Authoritative voxel-state registry: guarantees 100% identical terrain across all 4 players!
@@ -241,6 +279,7 @@ function clearRemotePlayers() {
     rp.dispose();
   }
   remotePlayers.clear();
+  peerHostFlags.clear();
 }
 
 function getOrCreateRemotePlayer(peerId) {
@@ -256,6 +295,7 @@ function getOrCreateRemotePlayer(peerId) {
 
 function removeRemotePlayer(peerId) {
   syncedPeers.delete(peerId);
+  peerHostFlags.delete(peerId);
   const rp = remotePlayers.get(peerId);
   if (!rp) return;
   scene.remove(rp.root);
@@ -826,10 +866,6 @@ function handleGameEvent(evt, senderId) {
     applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
-  } else if (evt.kind === 'enemy_sync' && evt.seedNum === caveSeedNum) {
-    if (!isSimulationAuthority()) {
-      enemyManager.applySyncSnapshot(evt.e);
-    }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
       activeCave.applyVoxelDeltas(evt.d);
@@ -909,6 +945,7 @@ function enterRoom(code, hostRole) {
 
   inGame = true;
   isHost = hostRole;
+  roomJoinedAt = performance.now();
   activeRoomCode = cleanCode;
   hudRoomCode.textContent = cleanCode;
 
@@ -920,13 +957,15 @@ function enterRoom(code, hostRole) {
     onConnectionChange(peerCount, modeLabel) {
       updateConnectionUI(peerCount, modeLabel);
       if (peerCount > 0) {
-        net?.sendHello(caveSeedNum);
+        net?.sendHello(caveSeedNum, isHost);
         net?.sendState(localPlayer.getNetworkState());
+        pushAuthoritativeEnemies();
       }
     },
     onPeerJoinedRaw() {
-      net?.sendHello(caveSeedNum);
+      net?.sendHello(caveSeedNum, isHost);
       net?.sendState(localPlayer.getNetworkState());
+      pushAuthoritativeEnemies();
     },
     onPeerLeave(peerId) {
       removeRemotePlayer(peerId);
@@ -936,6 +975,9 @@ function enterRoom(code, hostRole) {
       leaveRoom(`Room ${fullCode} is full (${MAX_PLAYERS}/${MAX_PLAYERS} players). Create a new cave or try another code.`);
     },
     onPeerHello(peerId, msg) {
+      if (peerId && typeof msg.host === 'boolean') {
+        peerHostFlags.set(peerId, msg.host);
+      }
       if (typeof msg.seedNum === 'number' && msg.seedNum > caveSeedNum) {
         buildCave(msg.seedNum);
       } else if (typeof msg.seedNum === 'number' && msg.seedNum < caveSeedNum) {
@@ -946,6 +988,7 @@ function enterRoom(code, hostRole) {
       if (peerId && !syncedPeers.has(peerId)) {
         syncedPeers.add(peerId);
         sendWorldSnapshot();
+        pushAuthoritativeEnemies();
       }
     },
     onSeedSync(seedNum) {
@@ -957,13 +1000,23 @@ function enterRoom(code, hostRole) {
       const rp = getOrCreateRemotePlayer(peerId);
       rp.applyNetworkState(state);
     },
+    onEnemySync(senderId, payload) {
+      if (!inGame || !payload || payload.seedNum !== caveSeedNum) return;
+      if (payload.host) {
+        peerHostFlags.set(senderId, true);
+      }
+      // Strictly mirror authoritative Host's enemy state; never overwrite if WE are the elected Host
+      if (!isSimulationAuthority()) {
+        enemyManager.applySyncSnapshot(payload.e, payload.seq || 0, senderId);
+      }
+    },
     onGameEvent: handleGameEvent,
   });
 
   buildCave(1);
   updateConnectionUI(0, 'Connecting relay...');
 
-  setTimeout(() => net?.sendHello(caveSeedNum), 150);
+  setTimeout(() => net?.sendHello(caveSeedNum, isHost), 150);
 
   updateOverlays();
   localPlayer.requestLock();
@@ -1131,7 +1184,8 @@ let helloAccumulator = 0;
 let enemySyncAccumulator = 0;
 const P2P_SEND_INTERVAL = 1 / 20;
 const RELAY_SEND_INTERVAL = 1 / 15;
-const ENEMY_SYNC_INTERVAL = 1 / 12;
+const ENEMY_P2P_INTERVAL = 1 / 15;
+const ENEMY_RELAY_INTERVAL = 1 / 10;
 
 function animate() {
   requestAnimationFrame(animate);
@@ -1306,15 +1360,12 @@ function animate() {
       enemyManager.resolvePlayerVsEnemies(localPlayer.position, localPlayer.velocity);
     }
 
-    // Host broadcasts compact slime state snapshots (~12 Hz) when co-op partners are connected
+    // Authoritative Host broadcasts compact slime state on dedicated enemy channel (15Hz P2P / 10Hz Relay)
+    const enemyInterval = net?.isP2PActive() ? ENEMY_P2P_INTERVAL : ENEMY_RELAY_INTERVAL;
     enemySyncAccumulator += dt;
-    if (auth && net && remotePlayers.size > 0 && enemySyncAccumulator >= ENEMY_SYNC_INTERVAL) {
+    if (auth && net && net.getPeerCount() > 0 && enemySyncAccumulator >= enemyInterval) {
       enemySyncAccumulator = 0;
-      net.sendEvent({
-        kind: 'enemy_sync',
-        seedNum: caveSeedNum,
-        e: enemyManager.getSyncSnapshot(),
-      });
+      pushAuthoritativeEnemies();
     }
 
     for (const ch of worldChests) {
@@ -1348,7 +1399,7 @@ function animate() {
     helloAccumulator += dt;
     if (net && helloAccumulator >= 2.5) {
       helloAccumulator = 0;
-      net.sendHello(caveSeedNum);
+      net.sendHello(caveSeedNum, isHost);
     }
   } else {
     localPlayer.updateTorch(elapsed);
