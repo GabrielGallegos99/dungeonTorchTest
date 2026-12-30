@@ -3,13 +3,14 @@ import {
   getWorldTorchTextures,
   getFireballTextures,
   getClosedChestTexture,
+  getFurnaceTextures,
   getGrappleHookTexture,
   getHealSparkTexture,
   getItemSpriteTexture,
   getExplosionSpriteTextures,
   getChipSpriteTexture,
   applyDynamicSpriteLighting,
-} from './sprites.js?v=6';
+} from './sprites.js?v=8';
 
 /**
  * 2D DOOM-style billboarding World Torch sprite with animated flame & warm flickering PointLight.
@@ -147,6 +148,66 @@ export function createClosedChestSprite(pos) {
   }
 
   return { group, sprite, updateLighting, dispose };
+}
+
+/**
+ * 2D DOOM-style billboarding Placed Isometric Furnace sprite.
+ * ~50% larger than the Closed Chest (1.77 vs 1.18), physically backed by 3D collision,
+ * and emits warm light identical to a Fireball (PointLight 0xff6b20, intensity 14, range 14, decay 1.7)!
+ */
+export function createWorldFurnaceSprite(pos) {
+  const group = new THREE.Group();
+  group.position.copy(pos);
+
+  const frames = getFurnaceTextures();
+  const mat = new THREE.SpriteMaterial({
+    map: frames[0],
+    transparent: true,
+    alphaTest: 0.14,
+    fog: true,
+  });
+
+  const sprite = new THREE.Sprite(mat);
+  sprite.center.set(0.5, 0.08);
+  // 50% larger than chest (1.18 * 1.5 = 1.77)
+  sprite.scale.set(1.77, 1.77, 1);
+  group.add(sprite);
+
+  // Fireball-equivalent warm orange glow!
+  const baseIntensity = 14;
+  const light = new THREE.PointLight(0xff6b20, baseIntensity, 14, 1.7);
+  light.position.set(0, 0.65, 0);
+  group.add(light);
+
+  const offset = Math.random() * 50;
+  const lightProbe = new THREE.Vector3();
+
+  function update(elapsed, lightSources) {
+    const t = elapsed + offset;
+    const frameIdx = Math.floor(t * 7.5) % frames.length;
+    if (mat.map !== frames[frameIdx]) {
+      mat.map = frames[frameIdx];
+      mat.needsUpdate = true;
+    }
+
+    const flicker = Math.sin(t * 11.4) * 0.07 + Math.sin(t * 23.2) * 0.04;
+    light.intensity = baseIntensity * (1 + flicker);
+
+    if (lightSources) {
+      lightProbe.set(group.position.x, group.position.y + 0.72, group.position.z);
+      applyDynamicSpriteLighting(mat, lightProbe, lightSources);
+      // Self-illuminated warm hearth floor so the furnace's fire stays bright even in dark rooms
+      mat.color.r = Math.min(1.18, Math.max(0.76, mat.color.r));
+      mat.color.g = Math.min(1.12, Math.max(0.68, mat.color.g));
+      mat.color.b = Math.min(1.08, Math.max(0.62, mat.color.b));
+    }
+  }
+
+  function dispose() {
+    mat.dispose();
+  }
+
+  return { group, light, sprite, update, dispose };
 }
 
 /**

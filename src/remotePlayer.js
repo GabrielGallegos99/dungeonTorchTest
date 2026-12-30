@@ -3,9 +3,9 @@ import {
   getClassPlayerTexture,
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
-} from './sprites.js?v=6';
-import { classIdFromNetCode, getClassDef } from './classes.js?v=6';
-import { createGrappleVisual } from './torch.js?v=6';
+} from './sprites.js?v=8';
+import { classIdFromNetCode, getClassDef } from './classes.js?v=8';
+import { createGrappleVisual } from './torch.js?v=8';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;

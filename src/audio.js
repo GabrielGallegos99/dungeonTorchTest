@@ -1,4 +1,4 @@
-import { MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
+import { MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET, MAT_COAL } from './dungeon.js?v=8';
 
 /**
  * Lightweight procedural Web Audio sound synthesizer.
@@ -129,7 +129,21 @@ export function createSoundEngine() {
       playTone({ type: 'triangle', freqStart: 740 * p, freqEnd: 520 * p, duration: 0.045, gain: 0.08 });
       playNoiseBurst({ duration: 0.04, filterType: 'highpass', freqStart: 1200 * p, freqEnd: 900 * p, q: 1.5, gain: 0.09 });
     } else {
-      // Stone / Bedrock
+      if (mat === MAT_COAL) {
+      if (broke) {
+        // Brittle charcoal crunch/shatter on break
+        playNoiseBurst({ duration: 0.14, filterType: 'bandpass', freqStart: 1320 * p, freqEnd: 460 * p, q: 1.3, gain: 0.34 * atten });
+        playTone({ type: 'triangle', freqStart: 210 * p, freqEnd: 82 * p, duration: 0.095, gain: 0.22 * atten });
+        playNoiseBurst({ duration: 0.07, filterType: 'highpass', freqStart: 1700 * p, freqEnd: 950 * p, q: 1.4, gain: 0.14 * atten, delay: 0.025 });
+      } else {
+        // Dry brittle coal chip on hit
+        playNoiseBurst({ duration: 0.055, filterType: 'bandpass', freqStart: 1720 * p, freqEnd: 980 * p, q: 2.1, gain: 0.25 * atten });
+        playTone({ type: 'triangle', freqStart: 510 * p, freqEnd: 290 * p, duration: 0.048, gain: 0.14 * atten });
+      }
+      return;
+    }
+
+    // Stone / Bedrock
       playNoiseBurst({ duration: 0.048, filterType: 'bandpass', freqStart: 920 * p, freqEnd: 520 * p, q: 1.4, gain: 0.14 });
       playTone({ type: 'sine', freqStart: 125 * p, freqEnd: 72 * p, duration: 0.042, gain: 0.11 });
     }
@@ -172,6 +186,20 @@ export function createSoundEngine() {
         playTone({ type: 'triangle', freqStart: 1120 * p, freqEnd: 1040 * p, duration: 0.095, gain: 0.18 * atten });
         playTone({ type: 'sine', freqStart: 1740 * p, freqEnd: 1620 * p, duration: 0.075, gain: 0.11 * atten });
         playNoiseBurst({ duration: 0.04, filterType: 'highpass', freqStart: 2400 * p, freqEnd: 1800 * p, q: 1.2, gain: 0.12 * atten });
+      }
+      return;
+    }
+
+    if (mat === MAT_COAL) {
+      if (broke) {
+        // Brittle charcoal crunch/shatter on break
+        playNoiseBurst({ duration: 0.14, filterType: 'bandpass', freqStart: 1320 * p, freqEnd: 460 * p, q: 1.3, gain: 0.34 * atten });
+        playTone({ type: 'triangle', freqStart: 210 * p, freqEnd: 82 * p, duration: 0.095, gain: 0.22 * atten });
+        playNoiseBurst({ duration: 0.07, filterType: 'highpass', freqStart: 1700 * p, freqEnd: 950 * p, q: 1.4, gain: 0.14 * atten, delay: 0.025 });
+      } else {
+        // Dry brittle coal chip on hit
+        playNoiseBurst({ duration: 0.055, filterType: 'bandpass', freqStart: 1720 * p, freqEnd: 980 * p, q: 2.1, gain: 0.25 * atten });
+        playTone({ type: 'triangle', freqStart: 510 * p, freqEnd: 290 * p, duration: 0.048, gain: 0.14 * atten });
       }
       return;
     }

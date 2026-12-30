@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Torchlight — Barebones Co-op Cave Prototype</title>
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
   <script type="importmap">
     {
       "imports": {
@@ -41,6 +41,20 @@
 
   <!-- Minimal pickup / action prompt -->
   <div id="pickup-prompt" class="hidden">[E] Pick up Torch</div>
+
+  <!-- Crafting Progress Bar HUD (shown while crafting locks player) -->
+  <div id="craft-progress-wrap" class="hidden">
+    <img id="craft-progress-icon" class="craft-progress-icon" alt="" />
+    <div class="craft-progress-meta">
+      <div class="craft-progress-top">
+        <span id="craft-progress-label">Crafting Furnace...</span>
+        <span id="craft-progress-time">3.5s</span>
+      </div>
+      <div class="craft-progress-track">
+        <div id="craft-progress-fill"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Compact Health Bar tucked right above hotbar -->
   <div id="health-wrap" class="hidden">
@@ -83,12 +97,12 @@
       <p class="controls-hint">
         <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp;•&nbsp;
         <kbd>Space</kbd> Jump / Vault &nbsp;•&nbsp;
-        <kbd>1</kbd><kbd>2</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch<br />
-        <kbd>LMB</kbd> Use / Hold Mine / Hold Grapple &nbsp;•&nbsp;
-        <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch &nbsp;•&nbsp;
+        <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Hotbar<br />
+        <kbd>LMB</kbd> Use / Place / Mine &nbsp;•&nbsp;
+        <kbd>E</kbd> / <kbd>RMB</kbd> Interact / Pick Up &nbsp;•&nbsp;
         <kbd>F</kbd> Character &nbsp;•&nbsp;
         <kbd>[</kbd><kbd>]</kbd> Pixelate &nbsp;•&nbsp;
-        <kbd>Esc</kbd> Cursor
+        <kbd>Esc</kbd> Close Menu / Pause
       </p>
       <div class="setting-row">
         <div class="setting-header">
@@ -162,6 +176,18 @@
       <p class="chest-hint">LMB: Move / Stack &nbsp;•&nbsp; RMB: Split Half / Place 1 &nbsp;•&nbsp; Drop outside window to toss</p>
     </div>
 
+    <!-- Left Option C: Placed Furnace Menu ([E] on Furnace — blank interior + Pick Up option) -->
+    <div id="furnace-frame" class="furnace-frame hidden">
+      <div class="inv-panel-header">
+        <span class="inv-panel-title">FURNACE</span>
+        <button id="btn-close-furnace" class="ghost-btn char-close-btn" type="button">Close [E]</button>
+      </div>
+      <div class="furnace-blank-body"></div>
+      <div class="furnace-actions">
+        <button id="btn-pickup-furnace" class="primary-btn full-width" type="button">Pick Up Furnace</button>
+      </div>
+    </div>
+
     <!-- Far-Right Side: Page Flipper Tabs + Diablo II / PoE Style Equipment & Grid Inventory -->
     <div class="inv-tome-wrap">
       <div class="inv-page-tabs" role="tablist" aria-label="Inventory Pages">
@@ -231,14 +257,36 @@
             <div id="inv-grid" class="inv-grid"></div>
             <div id="inv-grid-items" class="inv-grid-items"></div>
           </div>
+
+          <!-- Interactable 3-Slot Hotbar inside Inventory -->
+          <div class="inv-hotbar-section">
+            <div class="inv-hotbar-label">HOTBAR (1 - 3)</div>
+            <div id="inv-hotbar-slots" class="inv-hotbar-slots"></div>
+          </div>
         </div>
 
-        <!-- Page 2: Crafting (Reserved empty page for upcoming crafting mechanics) -->
+        <!-- Page 2: Crafting (Class-unlocked recipe list + detail preview + Craft button) -->
         <div id="inv-page-crafting" class="inv-page inv-page-crafting hidden">
           <div class="inv-panel-header">
             <span class="inv-panel-title">CRAFTING</span>
+            <span id="craft-class-badge" class="inv-sync-badge">Unlocked</span>
           </div>
-          <div class="inv-crafting-empty"></div>
+          <div id="craft-recipe-list" class="craft-recipe-list"></div>
+          <div id="craft-detail-panel" class="craft-detail-panel hidden">
+            <div class="craft-detail-head">
+              <div class="craft-output-box">
+                <img id="craft-detail-icon" class="craft-output-icon" alt="" />
+              </div>
+              <div class="craft-detail-title-col">
+                <div id="craft-detail-name" class="craft-detail-name">Furnace</div>
+                <div id="craft-detail-time" class="craft-detail-time">Craft Time: 3.5s</div>
+              </div>
+            </div>
+            <div class="char-section-title">REQUIRED MATERIALS</div>
+            <div id="craft-ingredients-list" class="craft-ingredients-list"></div>
+            <button id="btn-craft-confirm" class="primary-btn full-width craft-confirm-btn" type="button">Craft</button>
+          </div>
+          <div id="craft-empty-hint" class="craft-empty-hint hidden">No unlocked recipes for this class yet.</div>
         </div>
       </div>
     </div>
@@ -310,6 +358,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=7"></script>
+  <script type="module" src="./src/main.js?v=8"></script>
 </body>
 </html>

@@ -1,14 +1,14 @@
 import * as THREE from 'three';
-import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js?v=7';
-import { createLocalPlayer } from './player.js?v=6';
-import { createRemotePlayer } from './remotePlayer.js?v=6';
-import { createTorch, createFireball, createClosedChestSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=6';
-import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait, getItemIconDataUrl } from './sprites.js?v=6';
-import { createEnemyManager } from './enemies.js?v=6';
-import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=6';
-import { createSoundEngine } from './audio.js?v=6';
-import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=6';
-import { INV_COLS, INV_ROWS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=6';
+import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET, MAT_COAL } from './dungeon.js?v=8';
+import { createLocalPlayer } from './player.js?v=8';
+import { createRemotePlayer } from './remotePlayer.js?v=8';
+import { createTorch, createFireball, createClosedChestSprite, createWorldFurnaceSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=8';
+import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait, getItemIconDataUrl } from './sprites.js?v=8';
+import { createEnemyManager } from './enemies.js?v=8';
+import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=8';
+import { createSoundEngine } from './audio.js?v=8';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=8';
+import { INV_COLS, INV_ROWS, HOTBAR_SLOTS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, getUnlockedRecipes, getRecipeById, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=8';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -23,6 +23,11 @@ const healthFill = document.getElementById('health-fill');
 const healthValue = document.getElementById('health-value');
 const hotbar = document.getElementById('hotbar');
 const pickupToastStack = document.getElementById('pickup-toast-stack');
+const craftProgressWrap = document.getElementById('craft-progress-wrap');
+const craftProgressIcon = document.getElementById('craft-progress-icon');
+const craftProgressLabel = document.getElementById('craft-progress-label');
+const craftProgressTime = document.getElementById('craft-progress-time');
+const craftProgressFill = document.getElementById('craft-progress-fill');
 
 const deathOverlay = document.getElementById('death-overlay');
 const deathCauseText = document.getElementById('death-cause');
@@ -41,6 +46,9 @@ const chestFrame = document.getElementById('chest-frame');
 const chestGridEl = document.getElementById('chest-grid');
 const chestGridItemsEl = document.getElementById('chest-grid-items');
 const btnCloseChest = document.getElementById('btn-close-chest');
+const furnaceFrame = document.getElementById('furnace-frame');
+const btnCloseFurnace = document.getElementById('btn-close-furnace');
+const btnPickupFurnace = document.getElementById('btn-pickup-furnace');
 const charPortraitCanvas = document.getElementById('char-portrait-canvas');
 const charPortraitCaption = document.getElementById('char-portrait-caption');
 const charClassName = document.getElementById('char-class-name');
@@ -60,7 +68,17 @@ const invPageCrafting = document.getElementById('inv-page-crafting');
 const invSyncBadge = document.getElementById('inv-sync-badge');
 const invGridEl = document.getElementById('inv-grid');
 const invGridItemsEl = document.getElementById('inv-grid-items');
+const invHotbarSlotsEl = document.getElementById('inv-hotbar-slots');
 const invCursorItemEl = document.getElementById('inv-cursor-item');
+const craftClassBadge = document.getElementById('craft-class-badge');
+const craftRecipeListEl = document.getElementById('craft-recipe-list');
+const craftDetailPanel = document.getElementById('craft-detail-panel');
+const craftDetailIcon = document.getElementById('craft-detail-icon');
+const craftDetailName = document.getElementById('craft-detail-name');
+const craftDetailTime = document.getElementById('craft-detail-time');
+const craftIngredientsList = document.getElementById('craft-ingredients-list');
+const btnCraftConfirm = document.getElementById('btn-craft-confirm');
+const craftEmptyHint = document.getElementById('craft-empty-hint');
 
 const hud = document.getElementById('hud');
 const hudRoomCode = document.getElementById('hud-room-code');
@@ -232,8 +250,10 @@ const peerHostFlags = new Map(); // peerId -> boolean (true if room creator)
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
 const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
+const worldFurnaces = new Map(); // fid -> { fid, pos, vel, flying, visual }
 const worldItems = new Map(); // wid -> { wid, templateId, stack, pos, vel, asleep, dropperId, dropGrace, visual }
 const pendingPickupClaims = new Map(); // wid -> timestamp ms (prevents spam claims)
+const authorityActiveCrafts = new Map(); // peerId -> { recipeId, startedAt }
 const enemyManager = createEnemyManager(scene);
 const localGrappleVis = createGrappleVisual(scene);
 const activeEffects = [];
@@ -247,8 +267,12 @@ let selectedClassId = 'dwarf';
 let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
 let charSheetOpen = false;
 let openChestId = null; // Non-null chestId when viewing a 5x5 chest alongside Inventory!
-let chestOpenedAt = 0; // Guard against same-keypress KeyE immediately re-closing the chest!
+let openFurnaceId = null; // Non-null fid when viewing a placed Furnace menu alongside Inventory!
+let menuOpenedAt = 0; // Guard against same-keypress KeyE immediately re-closing a menu!
+let suppressPauseOverlay = false; // Closing an in-game menu via Esc returns to gameplay; 2nd Esc opens pause menu!
 let activeInvTab = 'inventory'; // 'inventory' | 'crafting'
+let selectedRecipeId = null;
+let activeCraft = null; // { recipe, elapsed, duration } while crafting locks the player!
 
 /**
  * Single-Authority Simulation Host Election (immune to PC clock skew & join race conditions!):
@@ -371,17 +395,29 @@ function clearWorldEntities() {
   }
   worldChests.length = 0;
 
+  for (const wf of worldFurnaces.values()) {
+    scene.remove(wf.visual.group);
+    wf.visual.dispose();
+    activeCave?.removeSolidProp(wf.fid);
+  }
+  worldFurnaces.clear();
+
   for (const wi of worldItems.values()) {
     scene.remove(wi.visual.group);
     wi.visual.dispose();
   }
   worldItems.clear();
   pendingPickupClaims.clear();
+  authorityActiveCrafts.clear();
 
   enemyManager.clear();
   invAuthority.clear();
   invMirror.reset();
   openChestId = null;
+  openFurnaceId = null;
+  activeCraft = null;
+  craftProgressWrap.classList.add('hidden');
+  suppressPauseOverlay = false;
 
   // Finish & free any remaining particle effects cleanly
   for (const eff of activeEffects) {
@@ -473,7 +509,136 @@ function removeFireball(id) {
   activeFireballs.delete(id);
 }
 
-// --- Authoritative 2D World Item Entities (Mined Raw Iron & Dropped Items) ---
+// --- Placed & Tossed 2D Isometric World Furnaces (50% larger than chests, Fireball light!) ---
+const FURNACE_COLLIDER_RADIUS = 0.69; // 1.5x chest radius (0.46)
+const FURNACE_COLLIDER_HEIGHT = 1.17; // 1.5x chest height (0.78)
+
+function spawnWorldFurnace(fid, pos, vel = null, flying = false) {
+  if (worldFurnaces.has(fid)) return;
+  const visual = createWorldFurnaceSprite(pos);
+  scene.add(visual.group);
+  const entry = {
+    fid,
+    pos: pos.clone(),
+    vel: vel ? vel.clone() : new THREE.Vector3(0, 0, 0),
+    flying: Boolean(flying),
+    visual,
+  };
+  worldFurnaces.set(fid, entry);
+  if (!entry.flying && activeCave) {
+    activeCave.addSolidProp({
+      id: fid,
+      pos: entry.pos,
+      radius: FURNACE_COLLIDER_RADIUS,
+      height: FURNACE_COLLIDER_HEIGHT,
+    });
+  }
+}
+
+function settleWorldFurnace(wf) {
+  if (!wf) return;
+  wf.flying = false;
+  wf.vel.set(0, 0, 0);
+  // StepProjectile center is ~0.24 above voxel floor; seat furnace base flush onto the voxel surface!
+  if (activeCave) {
+    let floorY = wf.pos.y - 0.24;
+    for (let y = wf.pos.y + 0.15; y >= wf.pos.y - 1.2; y -= 0.03) {
+      if (activeCave.sampleDensity(wf.pos.x, y, wf.pos.z) > 0) {
+        floorY = y + 0.02;
+        break;
+      }
+    }
+    wf.pos.y = floorY;
+    wf.visual.group.position.copy(wf.pos);
+    activeCave.addSolidProp({
+      id: wf.fid,
+      pos: wf.pos,
+      radius: FURNACE_COLLIDER_RADIUS,
+      height: FURNACE_COLLIDER_HEIGHT,
+    });
+  }
+}
+
+function removeWorldFurnace(fid) {
+  const wf = worldFurnaces.get(fid);
+  if (!wf) return false;
+  if (openFurnaceId === fid) {
+    toggleCharacterSheet(false);
+  }
+  scene.remove(wf.visual.group);
+  wf.visual.dispose();
+  activeCave?.removeSolidProp(fid);
+  worldFurnaces.delete(fid);
+  return true;
+}
+
+function computeFurnacePlacementPos(origin, dir) {
+  if (!activeCave) return null;
+  const hit = activeCave.raycastTerrainHit(origin, dir, 4.8);
+  let wx, wy, wz;
+  if (hit) {
+    wx = hit.pos.x + hit.normal.x * 0.55;
+    wz = hit.pos.z + hit.normal.z * 0.55;
+    wy = hit.pos.y + Math.max(0.25, hit.normal.y * 0.45);
+  } else {
+    wx = origin.x + dir.x * 2.4;
+    wy = origin.y + dir.y * 2.4;
+    wz = origin.z + dir.z * 2.4;
+  }
+
+  // Push clear of player's own capsule so placing never traps the player inside the furnace
+  const dx = wx - localPlayer.position.x;
+  const dz = wz - localPlayer.position.z;
+  const dXZ = Math.hypot(dx, dz);
+  const minClear = characterSheet.getBody().radius + FURNACE_COLLIDER_RADIUS + 0.16;
+  if (dXZ < minClear) {
+    const fx = dXZ > 0.01 ? dx / dXZ : -Math.sin(camera.rotation.y);
+    const fz = dXZ > 0.01 ? dz / dXZ : -Math.cos(camera.rotation.y);
+    wx = localPlayer.position.x + fx * minClear;
+    wz = localPlayer.position.z + fz * minClear;
+  }
+
+  // Snap downward onto first solid floor voxel below the target spot
+  let floorY = null;
+  for (let y = wy + 0.6; y >= wy - 5.0; y -= 0.04) {
+    if (activeCave.sampleDensity(wx, y, wz) > 0) {
+      floorY = y + 0.02;
+      break;
+    }
+  }
+  if (floorY === null) return null;
+  return new THREE.Vector3(wx, floorY, wz);
+}
+
+function findInteractableFurnace() {
+  if (!activeCave || worldFurnaces.size === 0) return null;
+  const { origin, dir } = localPlayer.getAimRay();
+  let best = null;
+  let bestScore = Infinity;
+
+  for (const wf of worldFurnaces.values()) {
+    if (wf.flying) continue;
+    const cx = wf.pos.x;
+    const cy = wf.pos.y + FURNACE_COLLIDER_HEIGHT * 0.5;
+    const cz = wf.pos.z;
+    const dx = cx - origin.x;
+    const dy = cy - origin.y;
+    const dz = cz - origin.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > 3.6) continue;
+
+    const dot = (dx * dir.x + dy * dir.y + dz * dir.z) / Math.max(0.001, dist);
+    if (dot < 0.70) continue;
+    const score = dist * (1.25 - dot);
+    if (score < bestScore) {
+      bestScore = score;
+      best = wf;
+    }
+  }
+  return best;
+}
+
+// --- Authoritative 2D World Item Entities (Mined Raw Iron, Raw Coal & Dropped Items) ---
 function spawnWorldItemEntity(wid, templateId, stack, pos, vel, dropperId = null, dropGrace = 0) {
   if (worldItems.has(wid)) return;
   if (!getItemTemplate(templateId)) return;
@@ -518,18 +683,22 @@ function authoritySpawnWorldItem(templateId, stack, pos, vel, dropperId = null, 
   });
 }
 
-function authorityDropRawIronForBroken(brokenList) {
+function authorityDropOreForBroken(brokenList) {
   if (!isSimulationAuthority() || !Array.isArray(brokenList)) return;
   for (const b of brokenList) {
-    // Strictly MAT_IRON voxels ONLY (NEVER metal platform structures MAT_METAL_SHEET!)
-    if (b.mat !== MAT_IRON) continue;
+    // Strictly natural MAT_IRON and MAT_COAL voxels (NEVER metal structures MAT_METAL_SHEET!)
+    let dropTid = null;
+    if (b.mat === MAT_IRON) dropTid = 'raw_iron';
+    else if (b.mat === MAT_COAL) dropTid = 'raw_coal';
+    if (!dropTid) continue;
+
     const pos = new THREE.Vector3(b.x, b.y + 0.12, b.z);
     const vel = new THREE.Vector3(
       (Math.random() - 0.5) * 2.4,
       2.6 + Math.random() * 1.2,
       (Math.random() - 0.5) * 2.4
     );
-    authoritySpawnWorldItem('raw_iron', 1, pos, vel, null, 0.25);
+    authoritySpawnWorldItem(dropTid, 1, pos, vel, null, 0.25);
   }
 }
 
@@ -753,6 +922,7 @@ function applyRemoteExplosion(blastId, x, y, z, radius, deltas) {
 
 function chipColorForMaterial(mat) {
   if (mat === MAT_IRON || mat === MAT_METAL_SHEET) return 0xb8bec6;
+  if (mat === MAT_COAL) return 0x222222;
   if (mat === MAT_STONE) return 0x676b73;
   return 0x6b4b32;
 }
@@ -780,7 +950,7 @@ function triggerLocalMine(opId, cells, hx, hy, hz) {
         }
       }
     }
-    authorityDropRawIronForBroken(broken);
+    authorityDropOreForBroken(broken);
   }
 
   const cx = hx !== undefined ? hx : affected[0].x;
@@ -814,8 +984,8 @@ function applyRemoteMine(opId, deltas, primaryMat, broke, hx, hy, hz) {
         }
       }
     }
-    // If a remote guest mined Iron with a pickaxe, authoritative Host spawns the Raw Iron drops!
-    authorityDropRawIronForBroken(broken);
+    // If a remote guest mined Iron or Coal with a pickaxe, authoritative Host spawns the ore drops!
+    authorityDropOreForBroken(broken);
   }
 
   const mat = primaryMat !== undefined ? primaryMat : inferredMat;
@@ -933,40 +1103,60 @@ function raycastAllyPlayer(origin, dir, maxRange) {
   return bestPeerId ? { peerId: bestPeerId, info: bestInfo, dist: bestT } : null;
 }
 
-const hotbarSlotEls = new Map();
+function renderBottomHotbarUI(state = null) {
+  const slots = invMirror.getHotbarItems();
+  const selIdx = state && typeof state.selectedSlotIndex === 'number'
+    ? state.selectedSlotIndex
+    : localPlayer.getSelectedSlotIndex();
+  const carrying = state && typeof state.carryingFurnace === 'boolean'
+    ? state.carryingFurnace
+    : localPlayer.isCarryingFurnace();
 
-function rebuildHotbarUI(loadout) {
   hotbar.innerHTML = '';
-  hotbarSlotEls.clear();
-  loadout.forEach((itemId, idx) => {
-    const meta = ITEM_META[itemId] || { name: itemId, sub: '' };
+  for (let i = 0; i < HOTBAR_SLOTS; i++) {
+    const item = slots[i];
     const slotEl = document.createElement('div');
     slotEl.className = 'slot';
-    slotEl.innerHTML = `
-      <span class="slot-key">${idx + 1}</span>
-      <span class="slot-name">${meta.name}</span>
-      <span class="slot-sub">${meta.sub}</span>
-    `;
+    if (!carrying && selIdx === i) slotEl.classList.add('active');
+    if (!item) slotEl.classList.add('empty');
+
+    const keySpan = document.createElement('span');
+    keySpan.className = 'slot-key';
+    keySpan.textContent = String(i + 1);
+    slotEl.appendChild(keySpan);
+
+    if (item) {
+      const img = document.createElement('img');
+      img.className = 'slot-icon';
+      img.src = getItemIconDataUrl(item.templateId);
+      img.alt = item.template.name;
+      slotEl.appendChild(img);
+
+      if (item.stack > 1) {
+        const cnt = document.createElement('span');
+        cnt.className = 'slot-count';
+        cnt.textContent = String(item.stack);
+        slotEl.appendChild(cnt);
+      }
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'slot-name';
+      nameSpan.textContent = item.template.name;
+      slotEl.appendChild(nameSpan);
+    } else {
+      const emptyName = document.createElement('span');
+      emptyName.className = 'slot-name';
+      emptyName.textContent = 'Empty';
+      slotEl.appendChild(emptyName);
+    }
+
     hotbar.appendChild(slotEl);
-    hotbarSlotEls.set(itemId, {
-      el: slotEl,
-      subEl: slotEl.querySelector('.slot-sub'),
-    });
-  });
+  }
 }
 
-function updateHotbarUI({ hasTorch, selectedSlot, loadout }) {
-  const slots = loadout || characterSheet.getLoadout();
-  if (hotbarSlotEls.size !== slots.length || slots.some((id) => !hotbarSlotEls.has(id))) {
-    rebuildHotbarUI(slots);
-  }
-  for (const [itemId, refs] of hotbarSlotEls.entries()) {
-    refs.el.classList.toggle('active', selectedSlot === itemId);
-    if (itemId === 'torch') {
-      refs.el.classList.toggle('empty', !hasTorch);
-      refs.subEl.textContent = hasTorch ? 'Bright' : 'Dropped';
-    }
-  }
+function updateHotbarUI(state = null) {
+  renderBottomHotbarUI(state);
+  if (charSheetOpen) renderInventoryUI();
   viewmodelOverlay.resetAnimations();
 }
 
@@ -981,16 +1171,60 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
     sound.playJump();
   },
   onDeath(cause) {
+    activeCraft = null;
+    craftProgressWrap.classList.add('hidden');
     deathCauseText.textContent = cause ? `Killed by ${cause.toLowerCase()}` : 'Fallen in the cave';
     localGrappleVis.setEndpoints(localPlayer.position, localPlayer.position, false);
     updateOverlays();
   },
-  onThrowTorch(origin, vel) {
+  onThrowTorch(slotIdx, origin, vel) {
+    const selfPid = net ? net.selfId : 'local';
+    if (isSimulationAuthority()) {
+      const res = invAuthority.consumeHotbarOne(selfPid, slotIdx, 'torch');
+      if (!res.ok) return;
+      invMirror.applySnapshot(res.playerSnap);
+    }
     const id = makeEntityId('torch');
     spawnDroppedTorch(id, origin, vel);
     net?.sendEvent({
       kind: 'torch_throw',
       tid: id,
+      slotIdx,
+      x: round3(origin.x), y: round3(origin.y), z: round3(origin.z),
+      vx: round3(vel.x), vy: round3(vel.y), vz: round3(vel.z),
+    });
+  },
+  onPlaceFurnace(slotIdx, origin, dir) {
+    const placePos = computeFurnacePlacementPos(origin, dir);
+    if (!placePos) return;
+    const selfPid = net ? net.selfId : 'local';
+    const fid = makeEntityId('furnace');
+    if (isSimulationAuthority()) {
+      const res = invAuthority.consumeHotbarOne(selfPid, slotIdx, 'furnace');
+      if (!res.ok) return;
+      invMirror.applySnapshot(res.playerSnap);
+      spawnWorldFurnace(fid, placePos, null, false);
+      sound.playMaterialInteraction(MAT_STONE, false, 0);
+      net?.sendEvent({
+        kind: 'furnace_spawn',
+        fid,
+        x: round3(placePos.x), y: round3(placePos.y), z: round3(placePos.z),
+      });
+    } else {
+      net?.sendEvent({
+        kind: 'furnace_place_req',
+        fid,
+        slotIdx,
+        x: round3(placePos.x), y: round3(placePos.y), z: round3(placePos.z),
+      });
+    }
+  },
+  onTossFurnace(origin, vel) {
+    const fid = makeEntityId('furnace');
+    spawnWorldFurnace(fid, origin, vel, true);
+    net?.sendEvent({
+      kind: 'furnace_toss',
+      fid,
       x: round3(origin.x), y: round3(origin.y), z: round3(origin.z),
       vx: round3(vel.x), vy: round3(vel.y), vz: round3(vel.z),
     });
@@ -1079,17 +1313,30 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
     });
   },
   onPickupRequest() {
-    if (!localPlayer.hasTorch()) {
-      const nearest = findNearestDroppedTorch();
-      if (nearest && removeDroppedTorch(nearest.id)) {
-        localPlayer.giveTorch();
-        net?.sendEvent({ kind: 'torch_pickup', tid: nearest.id });
-        return;
-      }
+    if (activeCraft) return;
+    const furnace = findInteractableFurnace();
+    if (furnace) {
+      openFurnaceUI(furnace.fid);
+      return;
     }
     const chest = findInteractableChest();
     if (chest) {
       openChestUI(chest.id);
+      return;
+    }
+    const nearest = findNearestDroppedTorch();
+    if (nearest) {
+      const selfPid = net ? net.selfId : 'local';
+      if (isSimulationAuthority()) {
+        const added = invAuthority.grantItem(selfPid, 'torch', 1, { preferHotbar: true });
+        if (added > 0 && removeDroppedTorch(nearest.id)) {
+          invMirror.applySnapshot(invAuthority.serializePlayer(selfPid));
+          showPickupNotification('torch', added);
+          net?.sendEvent({ kind: 'torch_pickup', tid: nearest.id });
+        }
+      } else {
+        net?.sendEvent({ kind: 'torch_pickup_req', tid: nearest.id });
+      }
     }
   },
 });
@@ -1140,10 +1387,13 @@ function buildCave(seedNum) {
     enemyManager.setupSpawner(activeCave.slimeSpawnerPos);
   }
 
-  // Initialize local player's authoritative inventory record on Host/Server
+  // Initialize local player's authoritative inventory & starting hotbar items on Host/Server
+  const selfPid = net ? net.selfId : 'local';
   if (isSimulationAuthority()) {
-    const selfPid = net ? net.selfId : 'local';
+    invAuthority.initPlayerLoadout(selfPid, characterSheet.getLoadout(), true);
     invMirror.applySnapshot(invAuthority.serializePlayer(selfPid));
+  } else {
+    net?.sendEvent({ kind: 'inv_init', cls: characterSheet.getClassDef().id });
   }
 
   const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
@@ -1210,6 +1460,10 @@ function handleGameEvent(evt, senderId) {
   if (!inGame || !evt) return;
 
   if (evt.kind === 'torch_throw') {
+    if (isSimulationAuthority() && senderId && typeof evt.slotIdx === 'number') {
+      const res = invAuthority.consumeHotbarOne(senderId, evt.slotIdx, 'torch');
+      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: res.playerSnap });
+    }
     spawnDroppedTorch(
       evt.tid,
       new THREE.Vector3(evt.x, evt.y, evt.z),
@@ -1217,6 +1471,85 @@ function handleGameEvent(evt, senderId) {
     );
   } else if (evt.kind === 'torch_pickup') {
     removeDroppedTorch(evt.tid);
+  } else if (evt.kind === 'torch_pickup_req') {
+    if (isSimulationAuthority() && senderId && evt.tid && droppedTorches.has(evt.tid)) {
+      const added = invAuthority.grantItem(senderId, 'torch', 1, { preferHotbar: true });
+      if (added > 0 && removeDroppedTorch(evt.tid)) {
+        net?.sendEvent({ kind: 'torch_pickup', tid: evt.tid });
+        net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: invAuthority.serializePlayer(senderId) });
+        net?.sendEvent({ kind: 'pickup_notice', targetId: senderId, tid: 'torch', qty: added });
+      }
+    }
+  } else if (evt.kind === 'inv_init') {
+    if (isSimulationAuthority() && senderId) {
+      const def = CLASS_DEFS[evt.cls] || CLASS_DEFS.dwarf;
+      invAuthority.initPlayerLoadout(senderId, def.loadout, false);
+      net?.sendEvent({
+        kind: 'inv_sync',
+        targetId: senderId,
+        snap: invAuthority.serializePlayer(senderId),
+      });
+    }
+  } else if (evt.kind === 'craft_start') {
+    if (isSimulationAuthority() && senderId && evt.recipeId) {
+      const res = invAuthority.consumeRecipe(senderId, evt.recipeId, evt.cls);
+      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: res.playerSnap });
+      if (res.ok) {
+        authorityActiveCrafts.set(senderId, { recipeId: res.recipe.id, startedAt: performance.now() });
+        net?.sendEvent({ kind: 'craft_started', targetId: senderId, recipeId: res.recipe.id });
+      }
+    }
+  } else if (evt.kind === 'craft_started') {
+    if (net && evt.targetId === net.selfId && evt.recipeId) {
+      const rec = getRecipeById(evt.recipeId);
+      if (rec) beginLocalCraftTimer(rec);
+    }
+  } else if (evt.kind === 'craft_finish') {
+    if (isSimulationAuthority() && senderId) {
+      const pending = authorityActiveCrafts.get(senderId);
+      if (pending) {
+        authorityActiveCrafts.delete(senderId);
+        const rec = getRecipeById(pending.recipeId);
+        if (rec) {
+          const added = invAuthority.grantItem(senderId, rec.outputId, rec.outputQty);
+          net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: invAuthority.serializePlayer(senderId) });
+          if (added > 0) {
+            net?.sendEvent({ kind: 'pickup_notice', targetId: senderId, tid: rec.outputId, qty: added });
+          }
+        }
+      }
+    }
+  } else if (evt.kind === 'furnace_place_req') {
+    if (isSimulationAuthority() && senderId && evt.fid) {
+      const res = invAuthority.consumeHotbarOne(senderId, evt.slotIdx, 'furnace');
+      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: res.playerSnap });
+      if (res.ok) {
+        const pos = new THREE.Vector3(evt.x, evt.y, evt.z);
+        spawnWorldFurnace(evt.fid, pos, null, false);
+        net?.sendEvent({
+          kind: 'furnace_spawn',
+          fid: evt.fid,
+          x: round3(pos.x), y: round3(pos.y), z: round3(pos.z),
+        });
+      }
+    }
+  } else if (evt.kind === 'furnace_spawn') {
+    if (evt.fid) {
+      spawnWorldFurnace(evt.fid, new THREE.Vector3(evt.x, evt.y, evt.z), null, false);
+    }
+  } else if (evt.kind === 'furnace_toss') {
+    if (evt.fid) {
+      spawnWorldFurnace(
+        evt.fid,
+        new THREE.Vector3(evt.x, evt.y, evt.z),
+        new THREE.Vector3(evt.vx || 0, evt.vy || 0, evt.vz || 0),
+        true
+      );
+    }
+  } else if (evt.kind === 'furnace_pickup') {
+    if (evt.fid) {
+      removeWorldFurnace(evt.fid);
+    }
   } else if (evt.kind === 'fb_cast') {
     remotePlayers.get(senderId)?.triggerSwing();
     const castDist = Math.hypot(
@@ -1446,6 +1779,158 @@ function setInventoryTab(tabName) {
   tabInvCrafting.setAttribute('aria-selected', String(!isInv));
   invPageInventory.classList.toggle('hidden', !isInv);
   invPageCrafting.classList.toggle('hidden', isInv);
+  if (!isInv) renderCraftingUI();
+}
+
+function renderCraftingUI() {
+  const clsDef = characterSheet.getClassDef();
+  const recipes = getUnlockedRecipes(clsDef.id);
+  if (craftClassBadge) craftClassBadge.textContent = clsDef.shortName;
+
+  craftRecipeListEl.innerHTML = '';
+  if (recipes.length === 0) {
+    craftDetailPanel.classList.add('hidden');
+    craftEmptyHint.classList.remove('hidden');
+    return;
+  }
+  craftEmptyHint.classList.add('hidden');
+
+  if (!recipes.some((r) => r.id === selectedRecipeId)) {
+    selectedRecipeId = recipes[0].id;
+  }
+
+  for (const r of recipes) {
+    const outTpl = getItemTemplate(r.outputId);
+    const canCraft = r.ingredients.every((ing) => invMirror.countItem(ing.id) >= ing.qty);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'craft-recipe-row';
+    if (r.id === selectedRecipeId) row.classList.add('selected');
+
+    const img = document.createElement('img');
+    img.src = getItemIconDataUrl(r.outputId);
+    img.alt = outTpl?.name || r.name;
+
+    const info = document.createElement('div');
+    info.className = 'craft-recipe-info';
+    const title = document.createElement('span');
+    title.className = 'craft-recipe-name';
+    title.textContent = outTpl?.name || r.name;
+    const status = document.createElement('span');
+    status.className = `craft-recipe-status${canCraft ? ' ready' : ''}`;
+    status.textContent = canCraft ? 'Ready to Craft' : 'Missing Materials';
+    info.appendChild(title);
+    info.appendChild(status);
+
+    row.appendChild(img);
+    row.appendChild(info);
+    row.addEventListener('click', () => {
+      selectedRecipeId = r.id;
+      renderCraftingUI();
+    });
+    craftRecipeListEl.appendChild(row);
+  }
+
+  const sel = recipes.find((r) => r.id === selectedRecipeId);
+  if (!sel) {
+    craftDetailPanel.classList.add('hidden');
+    return;
+  }
+  craftDetailPanel.classList.remove('hidden');
+
+  const outTpl = getItemTemplate(sel.outputId);
+  craftDetailIcon.src = getItemIconDataUrl(sel.outputId);
+  craftDetailIcon.alt = outTpl?.name || sel.name;
+  craftDetailName.textContent = outTpl?.name || sel.name;
+  craftDetailTime.textContent = `Craft Time: ${sel.duration.toFixed(1)}s`;
+
+  craftIngredientsList.innerHTML = '';
+  let allMet = true;
+  for (const ing of sel.ingredients) {
+    const ingTpl = getItemTemplate(ing.id);
+    const have = invMirror.countItem(ing.id);
+    const ok = have >= ing.qty;
+    if (!ok) allMet = false;
+
+    const ingRow = document.createElement('div');
+    ingRow.className = 'craft-ing-row';
+
+    const left = document.createElement('div');
+    left.className = 'craft-ing-left';
+    const iImg = document.createElement('img');
+    iImg.src = getItemIconDataUrl(ing.id);
+    iImg.alt = ingTpl?.name || ing.id;
+    const iName = document.createElement('span');
+    iName.textContent = ingTpl?.name || ing.id;
+    left.appendChild(iImg);
+    left.appendChild(iName);
+
+    const qty = document.createElement('span');
+    qty.className = `craft-ing-qty ${ok ? 'ok' : 'missing'}`;
+    qty.textContent = `${have} / ${ing.qty}`;
+
+    ingRow.appendChild(left);
+    ingRow.appendChild(qty);
+    craftIngredientsList.appendChild(ingRow);
+  }
+
+  btnCraftConfirm.disabled = !allMet || Boolean(activeCraft);
+}
+
+function beginLocalCraftTimer(recipe) {
+  if (!recipe) return;
+  activeCraft = {
+    recipe,
+    elapsed: 0,
+    duration: recipe.duration || 3.5,
+  };
+  // Close all open menus immediately, hide held item, lock movement & menus until complete!
+  if (charSheetOpen) {
+    toggleCharacterSheet(false, { viaEscape: true });
+  }
+  localPlayer.setCraftingLocked(true);
+  localPlayer.requestLock();
+
+  const outTpl = getItemTemplate(recipe.outputId);
+  craftProgressIcon.src = getItemIconDataUrl(recipe.outputId);
+  craftProgressLabel.textContent = `Crafting ${outTpl?.name || recipe.name}...`;
+  craftProgressTime.textContent = `${activeCraft.duration.toFixed(1)}s`;
+  craftProgressFill.style.width = '0%';
+  craftProgressWrap.classList.remove('hidden');
+}
+
+function requestCraftSelectedRecipe() {
+  if (!inGame || localPlayer.isDead() || activeCraft || !selectedRecipeId) return;
+  const recipe = getRecipeById(selectedRecipeId);
+  if (!recipe) return;
+  const clsId = characterSheet.getClassDef().id;
+  const selfPid = net ? net.selfId : 'local';
+
+  if (isSimulationAuthority()) {
+    const res = invAuthority.consumeRecipe(selfPid, recipe.id, clsId);
+    if (!res.ok) return;
+    invMirror.applySnapshot(res.playerSnap);
+    beginLocalCraftTimer(res.recipe);
+  } else {
+    net?.sendEvent({ kind: 'craft_start', recipeId: recipe.id, cls: clsId });
+  }
+}
+
+function finishLocalCraftTimer() {
+  if (!activeCraft) return;
+  const recipe = activeCraft.recipe;
+  activeCraft = null;
+  craftProgressWrap.classList.add('hidden');
+  localPlayer.setCraftingLocked(false);
+
+  const selfPid = net ? net.selfId : 'local';
+  if (isSimulationAuthority()) {
+    const added = invAuthority.grantItem(selfPid, recipe.outputId, recipe.outputQty);
+    invMirror.applySnapshot(invAuthority.serializePlayer(selfPid));
+    if (added > 0) showPickupNotification(recipe.outputId, added);
+  } else {
+    net?.sendEvent({ kind: 'craft_finish', recipeId: recipe.id });
+  }
 }
 
 function sendInventoryIntent(op, payload = {}) {
@@ -1546,6 +2031,24 @@ function buildInventoryGridUI() {
 
   tabInvInventory.addEventListener('click', () => setInventoryTab('inventory'));
   tabInvCrafting.addEventListener('click', () => setInventoryTab('crafting'));
+  btnCraftConfirm.addEventListener('click', () => requestCraftSelectedRecipe());
+
+  // Interactable 3-Slot Hotbar inside Inventory panel (supports full Minecraft LMB/RMB click rules!)
+  invHotbarSlotsEl.innerHTML = '';
+  for (let i = 0; i < HOTBAR_SLOTS; i++) {
+    const slotBtn = document.createElement('button');
+    slotBtn.type = 'button';
+    slotBtn.className = 'inv-hotbar-slot';
+    slotBtn.dataset.hotbarSlot = String(i);
+    slotBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+    slotBtn.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      sendInventoryIntent('CLICK_HOTBAR', { slotIdx: i, btn: e.button });
+    });
+    invHotbarSlotsEl.appendChild(slotBtn);
+  }
 
   window.addEventListener('mousemove', (e) => {
     if (!charSheetOpen || invCursorItemEl.classList.contains('hidden')) return;
@@ -1591,6 +2094,33 @@ function renderInventoryUI() {
     }
   }
 
+  // Render interactable 3-Slot Hotbar inside the Inventory panel
+  const hbSlots = invMirror.getHotbarItems();
+  const selIdx = localPlayer.getSelectedSlotIndex();
+  for (const slotBtn of invHotbarSlotsEl.querySelectorAll('[data-hotbar-slot]')) {
+    const idx = Number(slotBtn.dataset.hotbarSlot);
+    const item = hbSlots[idx];
+    slotBtn.classList.toggle('active-selected', selIdx === idx);
+    slotBtn.innerHTML = `<span class="inv-hotbar-key">${idx + 1}</span>`;
+    slotBtn.title = item ? `${item.template.name}${item.stack > 1 ? ` (${item.stack})` : ''}` : `Hotbar Slot ${idx + 1}`;
+    if (item) {
+      const img = document.createElement('img');
+      img.src = getItemIconDataUrl(item.templateId);
+      img.alt = item.template.name;
+      slotBtn.appendChild(img);
+      if (item.stack > 1) {
+        const cnt = document.createElement('span');
+        cnt.className = 'inv-item-count';
+        cnt.textContent = String(item.stack);
+        slotBtn.appendChild(cnt);
+      }
+    }
+  }
+
+  if (activeInvTab === 'crafting') {
+    renderCraftingUI();
+  }
+
   // Floating server-held cursor item sprite + stack count
   const cursorItem = invMirror.getCursorItem();
   if (cursorItem && charSheetOpen) {
@@ -1613,18 +2143,22 @@ function renderInventoryUI() {
 }
 
 invMirror.onChange(() => {
-  // Automatically apply authoritative equipped gear stats into CharacterSheet in O(1)!
+  // Automatically apply authoritative equipped gear stats & 3-slot hotbar into player controller!
   characterSheet.syncEquipmentMap(invMirror.getEquippedTemplateMap());
+  localPlayer.setHotbarSlots(invMirror.getHotbarItems());
+  renderBottomHotbarUI();
   if (charSheetOpen) renderInventoryUI();
 });
 
 buildInventoryGridUI();
 
 function openChestUI(chestId) {
-  if (!inGame || localPlayer.isDead() || !chestId) return;
+  if (!inGame || localPlayer.isDead() || activeCraft || !chestId) return;
   openChestId = chestId;
+  openFurnaceId = null;
   charSheetOpen = true;
-  chestOpenedAt = performance.now();
+  suppressPauseOverlay = false;
+  menuOpenedAt = performance.now();
   // Always open player's Inventory tab right beside the 5x5 Chest for fast transfers!
   setInventoryTab('inventory');
   sound.playChestOpen();
@@ -1642,9 +2176,38 @@ function openChestUI(chestId) {
   updateOverlays();
 }
 
-function toggleCharacterSheet(forceState = null) {
+function openFurnaceUI(fid) {
+  if (!inGame || localPlayer.isDead() || activeCraft || !fid) return;
+  openFurnaceId = fid;
+  openChestId = null;
+  charSheetOpen = true;
+  suppressPauseOverlay = false;
+  menuOpenedAt = performance.now();
+  setInventoryTab('inventory');
+  renderInventoryUI();
+  if (document.pointerLockElement === canvas) {
+    document.exitPointerLock();
+  }
+  updateOverlays();
+}
+
+function pickUpActiveFurnace() {
+  if (!openFurnaceId || !worldFurnaces.has(openFurnaceId)) return;
+  const fid = openFurnaceId;
+  openFurnaceId = null;
+  removeWorldFurnace(fid);
+  net?.sendEvent({ kind: 'furnace_pickup', fid });
+
+  // Close menu cleanly & hold the Furnace in front of the player!
+  toggleCharacterSheet(false, { viaEscape: true });
+  localPlayer.setCarryingFurnace(true);
+  localPlayer.requestLock();
+}
+
+function toggleCharacterSheet(forceState = null, { viaEscape = false } = {}) {
   if (!inGame || localPlayer.isDead()) return;
   const next = forceState !== null ? Boolean(forceState) : !charSheetOpen;
+  if (next && activeCraft) return; // Cannot open any menus while crafting!
   if (next === charSheetOpen) return;
 
   if (!next && openChestId) {
@@ -1652,10 +2215,15 @@ function toggleCharacterSheet(forceState = null) {
     sound.playChestClose();
     openChestId = null;
   }
+  if (!next && openFurnaceId) {
+    openFurnaceId = null;
+  }
 
   charSheetOpen = next;
   if (charSheetOpen) {
     openChestId = null;
+    openFurnaceId = null;
+    suppressPauseOverlay = false;
     renderCharacterSheetUI();
     if (document.pointerLockElement === canvas) {
       document.exitPointerLock();
@@ -1663,6 +2231,10 @@ function toggleCharacterSheet(forceState = null) {
     updateOverlays();
   } else {
     invCursorItemEl.classList.add('hidden');
+    // Leaving a menu via Escape returns cleanly to gameplay (NOT the Escape pause menu!)
+    if (viaEscape) {
+      suppressPauseOverlay = true;
+    }
     updateOverlays();
     localPlayer.requestLock();
   }
@@ -1712,9 +2284,10 @@ function updateOverlays() {
   deathOverlay.classList.add('hidden');
   if (charSheetOpen) {
     charSheetOverlay.classList.remove('hidden');
-    // Show 5x5 Wooden Chest on left when opened via [E], or Dark Fantasy Character Sheet via [F]
-    charSheetFrame.classList.toggle('hidden', Boolean(openChestId));
+    // Show Chest [E], Furnace [E], or Dark Fantasy Character Sheet [F] on left beside Inventory!
+    charSheetFrame.classList.toggle('hidden', Boolean(openChestId || openFurnaceId));
     chestFrame.classList.toggle('hidden', !openChestId);
+    furnaceFrame.classList.toggle('hidden', !openFurnaceId);
     pauseOverlay.classList.add('hidden');
     crosshair.classList.add('hidden');
     pickupPrompt.classList.add('hidden');
@@ -1722,7 +2295,7 @@ function updateOverlays() {
   }
 
   charSheetOverlay.classList.add('hidden');
-  if (localPlayer.isLocked()) {
+  if (localPlayer.isLocked() || suppressPauseOverlay) {
     pauseOverlay.classList.add('hidden');
     crosshair.classList.remove('hidden');
   } else {
@@ -1759,6 +2332,9 @@ function enterRoom(code, hostRole) {
       if (peerCount > 0) {
         net?.sendHello(caveSeedNum, isHost);
         net?.sendState(localPlayer.getNetworkState());
+        if (!isSimulationAuthority()) {
+          net?.sendEvent({ kind: 'inv_init', cls: characterSheet.getClassDef().id });
+        }
         pushAuthoritativeEnemies();
       }
     },
@@ -1811,6 +2387,17 @@ function enterRoom(code, hostRole) {
           for (const cs of invAuthority.serializeAllChests()) {
             net?.sendEvent({ kind: 'chest_sync', snap: cs });
           }
+          for (const wf of worldFurnaces.values()) {
+            if (!wf.flying) {
+              net?.sendEvent({
+                kind: 'furnace_spawn',
+                fid: wf.fid,
+                x: round3(wf.pos.x), y: round3(wf.pos.y), z: round3(wf.pos.z),
+              });
+            }
+          }
+        } else {
+          net?.sendEvent({ kind: 'inv_init', cls: characterSheet.getClassDef().id });
         }
       }
     },
@@ -2049,6 +2636,14 @@ btnCloseChest.addEventListener('click', () => {
   toggleCharacterSheet(false);
 });
 
+btnCloseFurnace.addEventListener('click', () => {
+  toggleCharacterSheet(false);
+});
+
+btnPickupFurnace.addEventListener('click', () => {
+  pickUpActiveFurnace();
+});
+
 charSheetOverlay.addEventListener('contextmenu', (e) => {
   if (charSheetOpen) e.preventDefault();
 });
@@ -2056,7 +2651,7 @@ charSheetOverlay.addEventListener('contextmenu', (e) => {
 charSheetOverlay.addEventListener('mousedown', (e) => {
   if (e.target !== charSheetOverlay) return;
   if (e.button !== 0 && e.button !== 2) return;
-  // Explicitly clicking OUTSIDE the inventory/chest windows while holding an item drops it into the 3D world!
+  // Explicitly clicking OUTSIDE the inventory/chest/furnace windows while holding an item drops it into the 3D world!
   if (invMirror.getCursorItem()) {
     e.preventDefault();
     sendInventoryIntent('DROP_CURSOR', { btn: e.button });
@@ -2071,12 +2666,21 @@ window.addEventListener('keydown', (e) => {
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   if (e.code === 'KeyF' && !e.repeat) {
     e.preventDefault();
-    toggleCharacterSheet();
-  } else if (e.code === 'KeyE' && !e.repeat && openChestId && (performance.now() - chestOpenedAt > 120)) {
+    if (!activeCraft) toggleCharacterSheet();
+  } else if (e.code === 'KeyE' && !e.repeat && (openChestId || openFurnaceId) && (performance.now() - menuOpenedAt > 120)) {
     e.preventDefault();
     toggleCharacterSheet(false);
-  } else if (e.code === 'Escape' && charSheetOpen) {
-    toggleCharacterSheet(false);
+  } else if (e.code === 'Escape' && !e.repeat) {
+    if (charSheetOpen) {
+      // First Escape closes ANY active in-game menu cleanly without opening Escape pause menu!
+      e.preventDefault();
+      toggleCharacterSheet(false, { viaEscape: true });
+    } else if (suppressPauseOverlay) {
+      // Second Escape opens the Escape pause menu normally!
+      e.preventDefault();
+      suppressPauseOverlay = false;
+      updateOverlays();
+    }
   } else if (e.code === 'BracketLeft') {
     applyPixelation(pixelationLevel - 1);
   } else if (e.code === 'BracketRight') {
@@ -2086,11 +2690,17 @@ window.addEventListener('keydown', (e) => {
 
 canvas.addEventListener('click', () => {
   if (inGame && !localPlayer.isLocked()) {
+    suppressPauseOverlay = false;
     localPlayer.requestLock();
   }
 });
 
-document.addEventListener('pointerlockchange', updateOverlays);
+document.addEventListener('pointerlockchange', () => {
+  if (localPlayer.isLocked()) {
+    suppressPauseOverlay = false;
+  }
+  updateOverlays();
+});
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -2254,11 +2864,28 @@ function animate() {
       localGrappleVis.setEndpoints(localPlayer.position, localPlayer.position, false);
     }
 
-    if (localPlayer.isLocked() && !localPlayer.hasTorch() && findNearestDroppedTorch()) {
+    // Step active Crafting progress timer (locks movement & menus until complete!)
+    if (activeCraft) {
+      activeCraft.elapsed += dt;
+      const pct = Math.min(100, (activeCraft.elapsed / activeCraft.duration) * 100);
+      craftProgressFill.style.width = `${pct.toFixed(1)}%`;
+      craftProgressTime.textContent = `${Math.max(0, activeCraft.duration - activeCraft.elapsed).toFixed(1)}s`;
+      if (activeCraft.elapsed >= activeCraft.duration) {
+        finishLocalCraftTimer();
+      }
+    }
+
+    if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findInteractableFurnace()) {
+      pickupPrompt.textContent = '[E] Open Furnace';
+      pickupPrompt.classList.remove('hidden');
+    } else if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findInteractableChest()) {
+      pickupPrompt.textContent = '[E] Open Chest';
+      pickupPrompt.classList.remove('hidden');
+    } else if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findNearestDroppedTorch()) {
       pickupPrompt.textContent = '[E] Pick up Torch';
       pickupPrompt.classList.remove('hidden');
-    } else if (localPlayer.isLocked() && findInteractableChest()) {
-      pickupPrompt.textContent = '[E] Open Chest';
+    } else if (localPlayer.isLocked() && localPlayer.isCarryingFurnace()) {
+      pickupPrompt.textContent = 'Click or Press 1-3 to Toss & Place Furnace';
       pickupPrompt.classList.remove('hidden');
     } else if (localPlayer.isLocked() && aimedAlly) {
       pickupPrompt.textContent = '[LMB] Heal Ally';
@@ -2306,6 +2933,21 @@ function animate() {
     const spawnerLight = enemyManager.getSpawnerLightInfo();
     if (spawnerLight) activeLights.push(spawnerLight);
 
+    // Every placed/tossed Furnace emits warm Fireball-equivalent light!
+    for (const wf of worldFurnaces.values()) {
+      activeLights.push({
+        x: wf.pos.x,
+        y: wf.pos.y + 0.65,
+        z: wf.pos.z,
+        intensity: wf.visual.light.intensity,
+        distance: 14,
+        decay: 1.7,
+        r: 1.0,
+        g: 0.44,
+        b: 0.16,
+      });
+    }
+
     // Gather all active players (local + remote partners) so slimes pursue the nearest alive explorer
     const allPlayers = [{
       x: localPlayer.position.x,
@@ -2343,6 +2985,23 @@ function animate() {
 
     for (const ch of worldChests) {
       ch.updateLighting(activeLights);
+    }
+
+    // Step tossed & placed Isometric World Furnaces (places itself on the voxel it lands on like a Torch!)
+    for (const wf of worldFurnaces.values()) {
+      if (wf.flying) {
+        const { grounded, shouldSleep } = activeCave.stepTorchProjectile(wf.pos, wf.vel, dt);
+        wf.visual.group.position.copy(wf.pos);
+        if (grounded || shouldSleep) {
+          settleWorldFurnace(wf);
+          sound.playMaterialInteraction(MAT_STONE, false, Math.hypot(
+            localPlayer.position.x - wf.pos.x,
+            localPlayer.position.y - wf.pos.y,
+            localPlayer.position.z - wf.pos.z
+          ));
+        }
+      }
+      wf.visual.update(elapsed, activeLights);
     }
 
     // Step 2D World Item Entities (Mined Raw Iron & Dropped Items) + Walk-Over Pickup!

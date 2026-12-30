@@ -363,8 +363,61 @@ export function createViewmodelOverlay(canvasEl) {
     }
     canvasEl.classList.remove('hidden');
 
+    const drawX = Math.round(bobOffsetX);
+    const drawY = Math.max(0, Math.round(bobOffsetY + equipOffset));
+
+    // Special mode 1: Carrying a picked-up Furnace in front of the player (two-handed!)
+    if (activeItem === 'carrying_furnace') {
+      torchTimer += dt;
+      canvasEl.style.filter = 'none';
+      const fCanvases = getFurnaceCanvases();
+      const fIdx = Math.floor(torchTimer * 7.5) % fCanvases.length;
+      const src = fCanvases[fIdx];
+      const fw = 84;
+      const fh = 84;
+      const fx = Math.round(100 - fw * 0.5 + drawX * 0.65);
+      const fy = Math.round(44 + drawY * 0.75);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(src, fx, fy, fw, fh);
+
+      // Left & right hands gripping the sides of the heavy stone furnace
+      pxRect(ctx, fx - 6, fy + 44, 16, 18, '#1a1412');
+      pxRect(ctx, fx - 4, fy + 46, 12, 14, '#7d4a28');
+      pxRect(ctx, fx - 2, fy + 48, 8, 5, '#b8875c');
+      pxRect(ctx, fx - 10, fy + 58, 18, 26, '#3d281c');
+
+      pxRect(ctx, fx + fw - 10, fy + 44, 16, 18, '#1a1412');
+      pxRect(ctx, fx + fw - 8, fy + 46, 12, 14, '#7d4a28');
+      pxRect(ctx, fx + fw - 6, fy + 48, 8, 5, '#b8875c');
+      pxRect(ctx, fx + fw - 8, fy + 58, 18, 26, '#3d281c');
+      return;
+    }
+
     const gif = anims[activeItem];
-    if (!gif || gif.frames.length === 0) return;
+    if (!gif || gif.frames.length === 0) {
+      // Generic hotbar item (Raw Iron, Raw Coal, Furnace item, gear, etc.):
+      // Hold out the item's exact 2D pixel sprite in front of the player!
+      const iconCanvas = getItemIconCanvas(activeItem);
+      if (!iconCanvas) return;
+      const b = Math.max(0.35, Math.min(1.08, lightBrightness));
+      canvasEl.style.filter = activeItem === 'furnace' ? 'none' : `brightness(${b.toFixed(2)})`;
+      ctx.imageSmoothingEnabled = false;
+
+      // Forearm & gripping palm holding out the 2D item sprite on the right side
+      const hx = 148 + drawX;
+      const hy = 92 + drawY;
+      pxRect(ctx, hx + 4, hy + 10, 22, 32, '#1a1412');
+      pxRect(ctx, hx + 6, hy + 12, 18, 28, '#5a3a24');
+      pxRect(ctx, hx - 4, hy - 2, 18, 16, '#1a1412');
+      pxRect(ctx, hx - 2, hy, 14, 12, '#cf9d70');
+      pxRect(ctx, hx - 1, hy + 1, 10, 4, '#e3b68a');
+
+      // Crisp 2.5x upscaled 2D item sprite held upright in hand
+      const iw = 60;
+      const ih = 60;
+      ctx.drawImage(iconCanvas, Math.round(hx - 28), Math.round(hy - 46), iw, ih);
+      return;
+    }
 
     let frameIdx = 0;
 
@@ -447,9 +500,6 @@ export function createViewmodelOverlay(canvasEl) {
       }
       frameIdx = Math.min(grappleFrame, gif.frames.length - 1);
     }
-
-    const drawX = Math.round(bobOffsetX);
-    const drawY = Math.max(0, Math.round(bobOffsetY + equipOffset));
 
     if (activeItem === 'pickaxe' || activeItem === 'grapple') {
       const b = Math.max(0.32, Math.min(1.08, lightBrightness));
@@ -1068,6 +1118,8 @@ export function computeSpriteFacing4(entityPos, entityYaw, cameraPos) {
 let _worldTorchFrames = null;
 let _fireballFrames = null;
 let _chestTexture = null;
+let _furnaceCanvases = null;
+let _furnaceTextures = null;
 let _grappleHookTexture = null;
 let _healSparkTexture = null;
 let _explosionFrames = null;
@@ -1121,6 +1173,117 @@ function buildItemIconCanvas(templateId) {
       return;
     }
 
+    if (templateId === 'raw_coal') {
+      // Jagged matte chunk of dark raw coal (pure desaturated greyscale charcoal facets)
+      const drawPoly = (pts, color) => {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawPoly([[4, 14], [6, 7], [12, 4], [19, 6], [21, 13], [18, 19], [11, 21], [5, 18]], '#080808');
+      drawPoly([[5, 14], [7, 8], [12, 5], [18, 7], [20, 13], [17, 18], [11, 20], [6, 17]], '#262626');
+      drawPoly([[11, 12], [20, 13], [17, 18], [11, 20], [6, 17]], '#141414');
+      // Sharp faceted anthracite coal planes
+      drawPoly([[7, 9], [12, 6], [16, 8], [12, 12], [8, 12]], '#3d3d3d');
+      pxRect(ctx, 9, 7, 3, 2, '#5a5a5a');
+      pxRect(ctx, 10, 7, 1, 1, '#787878');
+      pxRect(ctx, 15, 11, 3, 2, '#343434');
+      pxRect(ctx, 7, 14, 4, 3, '#1d1d1d');
+      pxRect(ctx, 13, 15, 3, 2, '#2e2e2e');
+      pxRect(ctx, 12, 9, 1, 4, '#0c0c0c');
+      return;
+    }
+
+    if (templateId === 'furnace') {
+      // Mini 24x24 isometric Terraria/Minecraft-inspired stone Furnace icon with glowing firebox
+      const fSrc = getFurnaceCanvases()[0];
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(fSrc, 0, 0, fSrc.width, fSrc.height, 0, 0, 24, 24);
+      return;
+    }
+
+    if (templateId === 'torch') {
+      // Crisp 24x24 pixel Torch icon (wooden shaft + iron collar + warm flame)
+      pxRect(ctx, 9, 12, 6, 10, '#241209');
+      pxRect(ctx, 10, 13, 4, 8, '#7a4427');
+      pxRect(ctx, 10, 13, 1, 8, '#9e5d38');
+      pxRect(ctx, 8, 10, 8, 3, '#1d2028');
+      pxRect(ctx, 9, 11, 6, 1, '#687082');
+      pxRect(ctx, 8, 5, 8, 6, '#bd2924');
+      pxRect(ctx, 10, 2, 4, 4, '#bd2924');
+      pxRect(ctx, 9, 6, 6, 4, '#f07e22');
+      pxRect(ctx, 10, 7, 4, 3, '#ffe44d');
+      pxRect(ctx, 11, 8, 2, 2, '#fff9cc');
+      return;
+    }
+
+    if (templateId === 'pickaxe') {
+      // Crisp 24x24 diagonal Mining Pickaxe icon
+      for (let i = 0; i < 13; i++) {
+        pxRect(ctx, 4 + i, 19 - i, 3, 3, '#26140a');
+        pxRect(ctx, 5 + i, 19 - i, 2, 2, '#7d4a28');
+      }
+      // Curved forged steel pick head
+      pxRect(ctx, 8, 3, 10, 3, '#161922');
+      pxRect(ctx, 15, 5, 5, 9, '#161922');
+      pxRect(ctx, 9, 4, 8, 2, '#8b95a8');
+      pxRect(ctx, 10, 4, 5, 1, '#cfd8e8');
+      pxRect(ctx, 16, 6, 3, 7, '#758094');
+      pxRect(ctx, 17, 7, 1, 5, '#b8c3d9');
+      pxRect(ctx, 14, 5, 4, 4, '#4b5261');
+      return;
+    }
+
+    if (templateId === 'fireball') {
+      // Crisp 24x24 blazing Fireball Spell icon
+      for (let y = 3; y < 21; y++) {
+        for (let x = 3; x < 21; x++) {
+          const d = Math.hypot(x - 11.5, y - 11.5);
+          if (d < 8.5) {
+            ctx.fillStyle = d < 3.0 ? '#fff6c4' : d < 5.2 ? '#ffcb3d' : d < 7.0 ? '#eb6b1c' : '#a81e1b';
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+      pxRect(ctx, 4, 4, 2, 2, '#ff9436');
+      pxRect(ctx, 18, 5, 2, 2, '#ffcb3d');
+      pxRect(ctx, 17, 18, 2, 2, '#eb6b1c');
+      return;
+    }
+
+    if (templateId === 'heal') {
+      // Crisp 24x24 radiant golden Healing Touch cross & halo
+      pxRect(ctx, 9, 3, 6, 18, '#6e4d12');
+      pxRect(ctx, 3, 9, 18, 6, '#6e4d12');
+      pxRect(ctx, 10, 4, 4, 16, '#f0be3e');
+      pxRect(ctx, 4, 10, 16, 4, '#f0be3e');
+      pxRect(ctx, 11, 5, 2, 14, '#fff7cc');
+      pxRect(ctx, 5, 11, 14, 2, '#fff7cc');
+      pxRect(ctx, 5, 5, 2, 2, '#ffe885');
+      pxRect(ctx, 17, 5, 2, 2, '#ffe885');
+      pxRect(ctx, 5, 17, 2, 2, '#ffe885');
+      pxRect(ctx, 17, 17, 2, 2, '#ffe885');
+      return;
+    }
+
+    if (templateId === 'grapple') {
+      // Crisp 24x24 steel 3-prong Grappling Hook icon
+      pxRect(ctx, 10, 3, 4, 16, '#14171f');
+      pxRect(ctx, 4, 6, 16, 4, '#14171f');
+      pxRect(ctx, 3, 8, 4, 6, '#14171f');
+      pxRect(ctx, 17, 8, 4, 6, '#14171f');
+      pxRect(ctx, 11, 4, 2, 14, '#9aa5ba');
+      pxRect(ctx, 5, 7, 14, 2, '#bcc7db');
+      pxRect(ctx, 4, 9, 2, 4, '#dce4f2');
+      pxRect(ctx, 18, 9, 2, 4, '#7d889c');
+      pxRect(ctx, 9, 16, 6, 5, '#d9a432');
+      pxRect(ctx, 11, 18, 2, 2, '#fff2a8');
+      return;
+    }
+
     // Fallback clean pixel-art icons for equipment templates
     const colors = {
       iron_helm:    ['#222630', '#7c8699', '#bcc6d9'],
@@ -1139,13 +1302,18 @@ function buildItemIconCanvas(templateId) {
   });
 }
 
-export function getItemIconDataUrl(templateId) {
-  if (_itemIconDataUrls.has(templateId)) return _itemIconDataUrls.get(templateId);
+export function getItemIconCanvas(templateId) {
   let c = _itemIconCanvases.get(templateId);
   if (!c) {
     c = buildItemIconCanvas(templateId);
     _itemIconCanvases.set(templateId, c);
   }
+  return c;
+}
+
+export function getItemIconDataUrl(templateId) {
+  if (_itemIconDataUrls.has(templateId)) return _itemIconDataUrls.get(templateId);
+  const c = getItemIconCanvas(templateId);
   const url = c.toDataURL();
   _itemIconDataUrls.set(templateId, url);
   return url;
@@ -1153,11 +1321,7 @@ export function getItemIconDataUrl(templateId) {
 
 export function getItemSpriteTexture(templateId) {
   if (_itemSpriteTextures.has(templateId)) return _itemSpriteTextures.get(templateId);
-  let c = _itemIconCanvases.get(templateId);
-  if (!c) {
-    c = buildItemIconCanvas(templateId);
-    _itemIconCanvases.set(templateId, c);
-  }
+  const c = getItemIconCanvas(templateId);
   const tex = canvasToSpriteTexture(c);
   _itemSpriteTextures.set(templateId, tex);
   return tex;
@@ -1391,6 +1555,120 @@ export function getClosedChestTexture() {
   });
   _chestTexture = canvasToSpriteTexture(c);
   return _chestTexture;
+}
+
+/**
+ * 2-frame animated pixel-art ISOMETRIC STONE FURNACE canvases (44x44).
+ * Styled to match the isometric chest perspective while drawing inspiration from
+ * Terraria (stacked cobblestone forge + arched glowing firebox + stone chimney flue)
+ * and Minecraft (heavy cut-stone furnace masonry + dark iron grate + blazing embers).
+ */
+export function getFurnaceCanvases() {
+  if (_furnaceCanvases) return _furnaceCanvases;
+  _furnaceCanvases = [0, 1].map((frame) =>
+    makePixelCanvas(44, 44, (ctx) => {
+      const fillPoly = (pts, color) => {
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.closePath();
+        ctx.fill();
+      };
+
+      // Ground contact shadow beneath isometric furnace base
+      fillPoly([[3, 33], [22, 42], [41, 32], [22, 24]], 'rgba(6, 5, 8, 0.58)');
+
+      // 1. Thick crisp dark retro silhouette outline (main isometric masonry body)
+      fillPoly(
+        [[4, 15], [22, 6], [40, 15], [40, 32], [22, 41], [4, 32]],
+        '#141318'
+      );
+
+      // 2. Left-Front Masonry Face (lit warm-grey stone)
+      fillPoly([[5, 16], [22, 24], [22, 39], [5, 31]], '#6f747f');
+      // Subtle cobblestone mortar courses on left-front face
+      for (let t = 0; t <= 16; t++) {
+        const yOff = Math.floor(t * 0.47);
+        pxRect(ctx, 5 + t, 20 + yOff, 1, 1, '#444852');
+        pxRect(ctx, 5 + t, 26 + yOff, 1, 1, '#444852');
+        pxRect(ctx, 5 + t, 31 + yOff, 1, 1, '#3b3e47');
+      }
+      // Brick vertical joints & stone tone variation
+      pxRect(ctx, 9, 18, 1, 4, '#444852');
+      pxRect(ctx, 16, 21, 1, 5, '#444852');
+      pxRect(ctx, 11, 23, 5, 3, '#7f8591');
+      pxRect(ctx, 6, 27, 4, 3, '#5d626e');
+
+      // 3. Right-Front Side Masonry Face (deeper shaded grey stone)
+      fillPoly([[22, 24], [39, 16], [39, 31], [22, 39]], '#4e525c');
+      for (let t = 0; t <= 16; t++) {
+        const yOff = Math.floor(t * 0.47);
+        pxRect(ctx, 22 + t, 28 - yOff, 1, 1, '#343740');
+        pxRect(ctx, 22 + t, 34 - yOff, 1, 1, '#2b2e36');
+      }
+      pxRect(ctx, 28, 22, 1, 5, '#343740');
+      pxRect(ctx, 34, 24, 1, 5, '#343740');
+      pxRect(ctx, 24, 26, 4, 3, '#5c616d');
+      pxRect(ctx, 30, 29, 5, 3, '#3f434d');
+
+      // 4. Flat Isometric Stone Slab Top Deck (brightest cool stone)
+      fillPoly([[5, 15], [22, 7], [39, 15], [22, 23]], '#8c929e');
+      fillPoly([[9, 15], [22, 9], [35, 15], [22, 21]], '#7c828f');
+      // Corner iron banding straps reinforcing the furnace shell
+      pxRect(ctx, 5, 16, 2, 16, '#2f333d');
+      pxRect(ctx, 21, 23, 2, 17, '#272b33');
+      pxRect(ctx, 37, 16, 2, 16, '#22252c');
+
+      // 5. Terraria-style Raised Stone Chimney Flue rising from back-top corner!
+      fillPoly([[16, 9], [22, 6], [28, 9], [28, 15], [22, 18], [16, 15]], '#141318');
+      fillPoly([[17, 10], [22, 12], [22, 17], [17, 15]], '#6a6f7a');
+      fillPoly([[22, 12], [27, 10], [27, 15], [22, 17]], '#494d57');
+      fillPoly([[17, 9], [22, 7], [27, 9], [22, 11]], '#2b2d33');
+      // Dark soot chimney opening + tiny rising warm ember spark
+      fillPoly([[19, 9], [22, 8], [25, 9], [22, 10]], '#121014');
+      pxRect(ctx, frame === 0 ? 21 : 23, frame === 0 ? 4 : 3, 2, 2, '#ff9436');
+      pxRect(ctx, frame === 0 ? 23 : 20, frame === 0 ? 2 : 5, 1, 1, '#787e8a');
+
+      // 6. Recessed Arched Firebox & Smelting Hearth on Left-Front Face (glowing like a fireball!)
+      // Thick dark stone arch frame
+      fillPoly([[8, 22], [19, 27], [19, 36], [8, 31]], '#1a1518');
+      // Glowing deep crimson-orange fire cavity
+      fillPoly([[9, 24], [18, 28], [18, 35], [9, 31]], '#a62119');
+      // Roaring animated orange & bright yellow flames + glowing coal bed
+      if (frame === 0) {
+        fillPoly([[10, 26], [17, 29], [17, 34], [10, 31]], '#eb681a');
+        pxRect(ctx, 11, 28, 5, 4, '#ffbf36');
+        pxRect(ctx, 12, 29, 3, 2, '#fff5bd');
+        pxRect(ctx, 10, 25, 2, 2, '#ff8e2b');
+      } else {
+        fillPoly([[10, 25], [17, 29], [17, 34], [10, 31]], '#f57620');
+        pxRect(ctx, 11, 27, 5, 5, '#ffd245');
+        pxRect(ctx, 13, 29, 3, 2, '#fff9d6');
+        pxRect(ctx, 15, 27, 2, 2, '#ff9933');
+      }
+      // Dark iron hearth grate bars silhouetted across the glowing furnace mouth
+      pxRect(ctx, 12, 24, 1, 9, '#231e24');
+      pxRect(ctx, 15, 26, 1, 9, '#231e24');
+      // Glowing hot stone hearth lip directly below firebox
+      for (let t = 0; t <= 10; t++) {
+        pxRect(ctx, 8 + t, 31 + Math.floor(t * 0.45), 1, 1, frame === 0 ? '#a85328' : '#bf602c');
+      }
+
+      // 7. Upper Smelting Vent Slit above firebox (Minecraft furnace detail!)
+      for (let t = 0; t <= 8; t++) {
+        pxRect(ctx, 9 + t, 20 + Math.floor(t * 0.45), 1, 2, '#22242b');
+      }
+      pxRect(ctx, 12, 22, 3, 1, frame === 0 ? '#ff8424' : '#ffad3b');
+    })
+  );
+  return _furnaceCanvases;
+}
+
+export function getFurnaceTextures() {
+  if (_furnaceTextures) return _furnaceTextures;
+  _furnaceTextures = getFurnaceCanvases().map((c) => canvasToSpriteTexture(c));
+  return _furnaceTextures;
 }
 
 /**

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createTerrainMaterials } from './textures.js';
+import { createTerrainMaterials } from './textures.js?v=8';
 
 /**
  * Deterministic string -> 32-bit unsigned integer hash (FNV-1a).
@@ -59,6 +59,7 @@ export const MAT_DIRT = 1;        // 1 hit from pickaxe or fireball spell
 export const MAT_STONE = 2;       // 2 hits from pickaxe or fireball spell
 export const MAT_IRON = 3;        // 4 hits from pickaxe, immune to fireball spell
 export const MAT_METAL_SHEET = 4; // 4 hits from pickaxe, 1 voxel at a time, immune to fireball spell
+export const MAT_COAL = 5;        // 3 hits from pickaxe, immune to fireball spell
 
 const MAT_MAX_HP = {
   [MAT_BEDROCK]: 255,
@@ -66,6 +67,7 @@ const MAT_MAX_HP = {
   [MAT_STONE]: 2,
   [MAT_IRON]: 4,
   [MAT_METAL_SHEET]: 4,
+  [MAT_COAL]: 3,
 };
 
 const CELL_EDGES = [
@@ -700,6 +702,21 @@ export function generateCave(seedString) {
     paintMaterialEllipsoid(ix, iy, iz, r, r * 0.9, r, MAT_IRON, 0.16, true);
   }
 
+  // Generate ~24 small Coal ore patches BURIED INSIDE SOLID TERRAIN (spawns similarly to Iron)
+  const coalCenters = [];
+  for (let attempt = 0; attempt < 260 && coalCenters.length < 24; attempt++) {
+    const cx = 8 + Math.floor(rng() * (SIZE_X - 16));
+    const cy = 5 + Math.floor(rng() * (SIZE_Y - 12));
+    const cz = 8 + Math.floor(rng() * (SIZE_Z - 16));
+    if (density[idx(cx, cy, cz)] < 0.65) continue;
+    if (coalCenters.some((p) => Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz) < 12)) continue;
+    if (ironCenters.some((p) => Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz) < 6)) continue;
+
+    coalCenters.push([cx, cy, cz]);
+    const r = 1.6 + rng() * 0.75;
+    paintMaterialEllipsoid(cx, cy, cz, r, r * 0.9, r, MAT_COAL, 0.18, true);
+  }
+
   // =========================================================================
   // 4. LARGER, OPEN, INTERSECTING STONE STRUCTURES (Stamped BEFORE Metal!)
   //    Structures intentionally overlap/combine inside caverns to form larger ruined complexes!
@@ -913,6 +930,25 @@ export function generateCave(seedString) {
         if (Math.abs(gx - ax) >= 18 && Math.abs(gx - ax) <= 26 && Math.abs(gz - az) <= 11) break;
         const veinY = ay + 1.5 + rng() * 2.2;
         paintMaterialEllipsoid(gx, veinY, gz, 2.4, 2.0, 2.4, MAT_IRON, 0.22, true);
+        break;
+      }
+    }
+  }
+
+  // Generate visible Coal ore veins embedded along the outer rock edges of the Bottom Mega-Cavern Arena!
+  for (let v = 0; v < 8; v++) {
+    const ang = (v / 8) * Math.PI * 2 + 0.61 + (rng() - 0.5) * 0.16;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const probeY = Math.min(SIZE_Y - 6, ay + 2);
+    for (let r = 23; r <= 44; r += 1) {
+      const gx = Math.round(ax + cosA * r);
+      const gz = Math.round(az + sinA * r);
+      if (gx < 4 || gx > SIZE_X - 5 || gz < 4 || gz > SIZE_Z - 5) break;
+      if (density[idx(gx, probeY, gz)] > 0.15) {
+        if (Math.abs(gx - ax) >= 18 && Math.abs(gx - ax) <= 26 && Math.abs(gz - az) <= 11) break;
+        const veinY = ay + 1.4 + rng() * 2.2;
+        paintMaterialEllipsoid(gx, veinY, gz, 2.5, 2.0, 2.5, MAT_COAL, 0.22, true);
         break;
       }
     }
@@ -1379,6 +1415,7 @@ export function generateCave(seedString) {
     }
 
     const buckets = [
+      { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
       { pos: [], uv: [], col: [] },
@@ -2014,7 +2051,7 @@ export function generateCave(seedString) {
           const i = yzOff + x;
           const mat = materialType[i];
 
-          if (mat === MAT_IRON || mat === MAT_METAL_SHEET || mat === MAT_BEDROCK) continue;
+          if (mat === MAT_IRON || mat === MAT_METAL_SHEET || mat === MAT_BEDROCK || mat === MAT_COAL) continue;
 
           if (dist <= radius && density[i] > 0) {
             if (hp[i] > 1) {
@@ -2129,6 +2166,17 @@ export function generateCave(seedString) {
   const spawnerWY = findFloorY(spawnerWX, spawnerWZ, gridToWorldY(ay + 5));
   const slimeSpawnerPos = new THREE.Vector3(spawnerWX, spawnerWY, spawnerWZ);
 
+  // Dynamic placed world props (e.g. player-placed Furnaces) that share full 3D collision
+  const dynamicProps = [];
+  function addSolidProp(prop) {
+    removeSolidProp(prop.id);
+    dynamicProps.push(prop);
+  }
+  function removeSolidProp(id) {
+    const idxP = dynamicProps.findIndex((p) => p.id === id);
+    if (idxP !== -1) dynamicProps.splice(idxP, 1);
+  }
+
   // --- Smoothed Invisible Collision-Net Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
@@ -2137,6 +2185,13 @@ export function generateCave(seedString) {
   function hasWalkableSupport(pos, radius = 0.38) {
     for (let i = 0; i < chests.length; i++) {
       const c = chests[i];
+      const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
+      if (dXZ <= c.radius + radius && Math.abs(pos.y - (c.pos.y + c.height)) < 0.14) {
+        return true;
+      }
+    }
+    for (let i = 0; i < dynamicProps.length; i++) {
+      const c = dynamicProps[i];
       const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
       if (dXZ <= c.radius + radius && Math.abs(pos.y - (c.pos.y + c.height)) < 0.14) {
         return true;
@@ -2160,6 +2215,14 @@ export function generateCave(seedString) {
   function canJumpOffTerrain(pos, radius = 0.38) {
     for (let i = 0; i < chests.length; i++) {
       const c = chests[i];
+      const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
+      const topY = c.pos.y + c.height;
+      if (dXZ <= c.radius + radius && pos.y >= topY - 0.15 && pos.y <= topY + 0.44) {
+        return true;
+      }
+    }
+    for (let i = 0; i < dynamicProps.length; i++) {
+      const c = dynamicProps[i];
       const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
       const topY = c.pos.y + c.height;
       if (dXZ <= c.radius + radius && pos.y >= topY - 0.15 && pos.y <= topY + 0.44) {
@@ -2278,10 +2341,11 @@ export function generateCave(seedString) {
       }
     }
 
-    // 3D solid collision against POI Closed Chests (scales to player class height & radius!)
+    // 3D solid collision against POI Closed Chests & Placed Furnaces (scales to player class height & radius!)
     const playerR = radius;
-    for (let i = 0; i < chests.length; i++) {
-      const c = chests[i];
+    const propTotal = chests.length + dynamicProps.length;
+    for (let i = 0; i < propTotal; i++) {
+      const c = i < chests.length ? chests[i] : dynamicProps[i - chests.length];
       const dx = pos.x - c.pos.x;
       const dz = pos.z - c.pos.z;
       const minDist = c.radius + playerR;
@@ -2399,9 +2463,10 @@ export function generateCave(seedString) {
       }
     }
 
-    // Solid 3D collision against POI Closed Chests
-    for (let i = 0; i < chests.length; i++) {
-      const c = chests[i];
+    // Solid 3D collision against POI Closed Chests & Placed Furnaces
+    const propTotalE = chests.length + dynamicProps.length;
+    for (let i = 0; i < propTotalE; i++) {
+      const c = i < chests.length ? chests[i] : dynamicProps[i - chests.length];
       const dx = pos.x - c.pos.x;
       const dz = pos.z - c.pos.z;
       const minDist = c.radius + radius;
@@ -2783,9 +2848,10 @@ export function generateCave(seedString) {
         pos.addScaledVector(_projNorm, radius * 0.35);
         return true;
       }
-      // Fireballs also collide with 3D POI chests
-      for (let ci = 0; ci < chests.length; ci++) {
-        const c = chests[ci];
+      // Fireballs also collide with 3D POI chests & placed Furnaces
+      const propTotalF = chests.length + dynamicProps.length;
+      for (let ci = 0; ci < propTotalF; ci++) {
+        const c = ci < chests.length ? chests[ci] : dynamicProps[ci - chests.length];
         if (pos.y >= c.pos.y && pos.y <= c.pos.y + c.height + radius) {
           const dx = pos.x - c.pos.x;
           const dz = pos.z - c.pos.z;
@@ -2841,6 +2907,8 @@ export function generateCave(seedString) {
     spawnPoints,
     naturalTorches,
     chests,
+    addSolidProp,
+    removeSolidProp,
     slimeSpawnerPos,
     buildNextChunks,
     ensureChunksNear,

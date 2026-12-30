@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { WALKABLE_NORMAL_Y } from './dungeon.js';
-import { ITEM_META } from './classes.js?v=6';
+import { WALKABLE_NORMAL_Y } from './dungeon.js?v=8';
+import { ITEM_META } from './classes.js?v=8';
 
 const GROUND_ACCEL = 18.0;
 const GROUND_FRICTION = 5.0;
@@ -40,9 +40,11 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   let health = Math.round(characterSheet.stats.maxHealth);
   let dead = false;
 
-  // Dynamic class loadout inventory (2 slots: ['torch', classItem])
-  let hasTorch = true;
-  let selectedSlot = 'torch';
+  // Dynamic 3-slot authoritative hotbar (synced from Inventory Mirror!)
+  let hotbarSlots = [null, null, null]; // Each entry: { templateId, stack } | null
+  let selectedSlotIndex = 0;
+  let craftingLocked = false;
+  let carryingFurnace = false;
   let actionCooldown = 0;
   let equipAnim = 0;
   let swingAnim = 0;
@@ -79,6 +81,13 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   healLight.visible = false;
   camera.add(healLight);
 
+  // Fireball-equivalent warm light emitted while carrying a picked-up Furnace!
+  const furnaceCarryBaseIntensity = 14;
+  const furnaceCarryLight = new THREE.PointLight(0xff6b20, furnaceCarryBaseIntensity, 14, 1.7);
+  furnaceCarryLight.position.set(0.0, -0.14, -0.42);
+  furnaceCarryLight.visible = false;
+  camera.add(furnaceCarryLight);
+
   const lightPhaseOffset = Math.random() * 100;
   let vmBobX = 0;
   let vmBobY = 0;
@@ -93,19 +102,15 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     return Math.max(1, Math.round(characterSheet.stats.maxHealth));
   }
 
-  function getLoadout() {
-    return characterSheet.getLoadout();
+  function getActiveItem() {
+    if (dead || craftingLocked) return 'none';
+    if (carryingFurnace) return 'carrying_furnace';
+    const slot = hotbarSlots[selectedSlotIndex];
+    return slot?.templateId || 'none';
   }
 
-  function getActiveItem() {
-    if (dead) return 'none';
-    if (!characterSheet.hasItem(selectedSlot)) {
-      selectedSlot = getLoadout()[0] || 'torch';
-    }
-    if (selectedSlot === 'torch') {
-      return hasTorch ? 'torch' : 'none';
-    }
-    return selectedSlot;
+  function hasTorch() {
+    return hotbarSlots.some((s) => s && s.templateId === 'torch');
   }
 
   function releaseGrapple(notify = true) {
@@ -140,6 +145,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       const healFlash = healAnim > 0 ? Math.sin(healAnim * Math.PI) * 8.0 : 0;
       healLight.intensity = healBaseIntensity * (1 + pulse) + healFlash;
     }
+    if (furnaceCarryLight.visible) {
+      const flicker = Math.sin(t * 11.4) * 0.07 + Math.sin(t * 23.2) * 0.04;
+      furnaceCarryLight.intensity = furnaceCarryBaseIntensity * (1 + flicker);
+    }
   }
 
   function syncHeldVisuals() {
@@ -150,17 +159,77 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     torchLight.visible = active === 'torch';
     fireballLight.visible = active === 'fireball';
     healLight.visible = active === 'heal';
+    furnaceCarryLight.visible = active === 'carrying_furnace';
     callbacks.onInventoryChange?.({
-      hasTorch,
-      selectedSlot,
+      hasTorch: hasTorch(),
+      selectedSlotIndex,
+      hotbarSlots,
       activeItem: active,
-      loadout: getLoadout(),
+      carryingFurnace,
+      craftingLocked,
     });
   }
 
-  function selectSlot(slot) {
-    if (dead || slot === selectedSlot || !characterSheet.hasItem(slot)) return;
-    selectedSlot = slot;
+  function setHotbarSlots(nextSlots) {
+    hotbarSlots = [
+      nextSlots?.[0] ? { templateId: nextSlots[0].templateId, stack: nextSlots[0].stack || 1 } : null,
+      nextSlots?.[1] ? { templateId: nextSlots[1].templateId, stack: nextSlots[1].stack || 1 } : null,
+      nextSlots?.[2] ? { templateId: nextSlots[2].templateId, stack: nextSlots[2].stack || 1 } : null,
+    ];
+    syncHeldVisuals();
+  }
+
+  function setCraftingLocked(isLocked) {
+    craftingLocked = !!isLocked;
+    if (craftingLocked) {
+      primaryHeld = false;
+      jumpQueued = false;
+      keys.clear();
+      releaseGrapple(true);
+    }
+    syncHeldVisuals();
+  }
+
+  function setCarryingFurnace(isCarrying) {
+    carryingFurnace = !!isCarrying;
+    if (carryingFurnace) {
+      primaryHeld = false;
+      releaseGrapple(true);
+      equipAnim = 1;
+    }
+    syncHeldVisuals();
+  }
+
+  function triggerTossCarriedFurnace() {
+    if (!carryingFurnace || dead) return false;
+    camera.getWorldDirection(aimDir);
+    const spawnOrigin = new THREE.Vector3()
+      .copy(camera.position)
+      .addScaledVector(aimDir, 0.42)
+      .add(new THREE.Vector3(0, -0.08, 0));
+    const throwVel = aimDir
+      .clone()
+      .multiplyScalar(8.4)
+      .add(new THREE.Vector3(velocity.x * 0.25, 1.8 + Math.max(0, velocity.y * 0.2), velocity.z * 0.25));
+    carryingFurnace = false;
+    actionCooldown = 0.28;
+    equipAnim = 1;
+    syncHeldVisuals();
+    callbacks.onTossFurnace?.(spawnOrigin, throwVel);
+    return true;
+  }
+
+  function selectSlotIndex(idx) {
+    if (dead || craftingLocked) return;
+    if (idx < 0 || idx > 2) return;
+    if (carryingFurnace) {
+      triggerTossCarriedFurnace();
+    }
+    if (idx === selectedSlotIndex) {
+      syncHeldVisuals();
+      return;
+    }
+    selectedSlotIndex = idx;
     equipAnim = 1;
     swingAnim = 0;
     castAnim = 0;
@@ -168,31 +237,19 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     syncHeldVisuals();
   }
 
-  function selectSlotIndex(idx) {
-    const slots = getLoadout();
-    if (idx >= 0 && idx < slots.length) {
-      selectSlot(slots[idx]);
-    }
-  }
-
   function cycleSlot(dir = 1) {
-    if (dead) return;
-    const slots = getLoadout();
-    if (slots.length <= 1) return;
-    const i = Math.max(0, slots.indexOf(selectedSlot));
-    selectSlot(slots[(i + dir + slots.length) % slots.length]);
-  }
-
-  function giveTorch() {
-    hasTorch = true;
-    selectedSlot = 'torch';
-    equipAnim = 1;
-    syncHeldVisuals();
+    if (dead || craftingLocked) return;
+    if (carryingFurnace) {
+      triggerTossCarriedFurnace();
+    }
+    const nextIdx = (selectedSlotIndex + dir + 3) % 3;
+    selectSlotIndex(nextIdx);
   }
 
   function resetInventory() {
-    hasTorch = true;
-    selectedSlot = getLoadout()[0] || 'torch';
+    selectedSlotIndex = 0;
+    craftingLocked = false;
+    carryingFurnace = false;
     actionCooldown = 0;
     equipAnim = 0;
     swingAnim = 0;
@@ -212,6 +269,8 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
 
     if (health <= 0 && !dead) {
       dead = true;
+      craftingLocked = false;
+      carryingFurnace = false;
       primaryHeld = false;
       jumpQueued = false;
       keys.clear();
@@ -266,7 +325,11 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   }
 
   function tryPrimaryAction() {
-    if (!locked || dead || actionCooldown > 0) return;
+    if (!locked || dead || craftingLocked || actionCooldown > 0) return;
+    if (carryingFurnace) {
+      triggerTossCarriedFurnace();
+      return;
+    }
     const active = getActiveItem();
     if (active === 'none') return;
 
@@ -299,6 +362,12 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       return;
     }
 
+    if (active === 'furnace') {
+      actionCooldown = 0.30;
+      callbacks.onPlaceFurnace?.(selectedSlotIndex, camera.position.clone(), aimDir.clone());
+      return;
+    }
+
     const spawnOrigin = new THREE.Vector3()
       .copy(camera.position)
       .addScaledVector(aimDir, 0.28)
@@ -309,10 +378,8 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
         .clone()
         .multiplyScalar(8.4)
         .add(new THREE.Vector3(velocity.x * 0.25, 1.8 + Math.max(0, velocity.y * 0.2), velocity.z * 0.25));
-      hasTorch = false;
       actionCooldown = 0.28;
-      syncHeldVisuals();
-      callbacks.onThrowTorch?.(spawnOrigin, throwVel);
+      callbacks.onThrowTorch?.(selectedSlotIndex, spawnOrigin, throwVel);
     } else if (active === 'fireball') {
       const castVel = aimDir
         .clone()
@@ -328,7 +395,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
     keys.add(e.code);
 
-    if (!locked || dead) return;
+    if (!locked || dead || craftingLocked) return;
 
     if (e.code === 'Space' && !e.repeat) {
       e.preventDefault();
@@ -358,7 +425,13 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   }
 
   function onMouseDown(e) {
-    if (!locked || dead) return;
+    if (!locked || dead || craftingLocked) return;
+    // If carrying a picked-up Furnace, clicking ANY mouse button tosses it immediately!
+    if (carryingFurnace) {
+      e.preventDefault();
+      triggerTossCarriedFurnace();
+      return;
+    }
     if (e.button === 0) {
       primaryHeld = true;
       tryPrimaryAction();
@@ -378,7 +451,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   }
 
   function onWheel(e) {
-    if (!locked || dead) return;
+    if (!locked || dead || craftingLocked) return;
     if (Math.abs(e.deltaY) > 4) {
       cycleSlot(e.deltaY > 0 ? 1 : -1);
     }
@@ -509,10 +582,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     const wasGrounded = grounded;
     const prevVelY = velocity.y;
 
-    // 1. Movement (reads live class stats: moveSpeed, airAccel, gravity!)
+    // 1. Movement (reads live class stats: moveSpeed, airAccel, gravity — locked during Crafting!)
     let inputZ = 0;
     let inputX = 0;
-    if (locked) {
+    if (locked && !craftingLocked) {
       if (keys.has('KeyW') || keys.has('ArrowUp')) inputZ += 1;
       if (keys.has('KeyS') || keys.has('ArrowDown')) inputZ -= 1;
       if (keys.has('KeyD') || keys.has('ArrowRight')) inputX += 1;
@@ -612,7 +685,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       coyoteTimer = Math.max(0, coyoteTimer - dt);
     }
 
-    if (jumpQueued) {
+    if (jumpQueued && !craftingLocked) {
       jumpQueued = false;
       if (isSwinging) {
         // Space mid-swing vaults you upward off the vine while preserving 100% horizontal swing speed!
@@ -767,6 +840,11 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       healLight.getWorldPosition(wp);
       return { x: wp.x, y: wp.y, z: wp.z, intensity: healLight.intensity, distance: 6.5, decay: 1.8, r: 1.0, g: 0.88, b: 0.45 };
     }
+    if (furnaceCarryLight.visible) {
+      const wp = new THREE.Vector3();
+      furnaceCarryLight.getWorldPosition(wp);
+      return { x: wp.x, y: wp.y, z: wp.z, intensity: furnaceCarryLight.intensity, distance: 14, decay: 1.7, r: 1.0, g: 0.44, b: 0.16 };
+    }
     return null;
   }
 
@@ -818,10 +896,15 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     getHealth: () => health,
     getMaxHealth,
     isDead: () => dead,
-    hasTorch: () => hasTorch,
-    giveTorch,
+    hasTorch,
+    setHotbarSlots,
+    getSelectedSlotIndex: () => selectedSlotIndex,
+    setCraftingLocked,
+    isCraftingLocked: () => craftingLocked,
+    setCarryingFurnace,
+    isCarryingFurnace: () => carryingFurnace,
     resetInventory,
-    selectSlot,
+    selectSlotIndex,
     isLocked: () => locked,
   };
 }

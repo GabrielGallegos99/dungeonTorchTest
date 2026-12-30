@@ -22,15 +22,16 @@ function finalizeTexture(canvas) {
 }
 
 /**
- * Dirt: earthy brown base filled with multi-tone brown grains + sparse little grass bits.
+ * Builds the raw 256x256 Dirt canvas (earthy brown grains + patches + sparse grass).
+ * Reused by Coal (desaturated to greyscale and heavily darkened).
  */
-function createDirtTexture() {
+function buildDirtCanvas(seed = 104729) {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
-  const rng = makeRng(104729);
+  const rng = makeRng(seed);
 
   // Base warm brown
   ctx.fillStyle = '#6f4c31';
@@ -85,6 +86,36 @@ function createDirtTexture() {
   }
 
   ctx.globalAlpha = 1;
+  return canvas;
+}
+
+/**
+ * Dirt: earthy brown base filled with multi-tone brown grains + sparse little grass bits.
+ */
+function createDirtTexture() {
+  return finalizeTexture(buildDirtCanvas(104729));
+}
+
+/**
+ * Coal: reuses the exact Dirt texture with all color saturation removed
+ * (pure greyscale preserving grain differences) and heavily darkened.
+ */
+function createCoalTexture() {
+  const canvas = buildDirtCanvas(104729);
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    // Pure desaturated luminance keeping the dirt texture's greyscale differences
+    const luma = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    // Preserve grain contrast while darkening heavily into deep charcoal-black coal
+    const contrasted = 90 + (luma - 90) * 1.45;
+    const dark = Math.max(6, Math.min(72, Math.round(contrasted * 0.28)));
+    d[i] = dark;
+    d[i + 1] = dark;
+    d[i + 2] = dark;
+  }
+  ctx.putImageData(img, 0, 0);
   return finalizeTexture(canvas);
 }
 
@@ -251,13 +282,14 @@ function createMetalSheetTexture() {
 }
 
 /**
- * Creates all 5 terrain materials (Bedrock, Dirt, Stone, Iron, Metal Sheet) + dispose helper.
+ * Creates all 6 terrain materials (Bedrock, Dirt, Stone, Iron, Metal Sheet, Coal) + dispose helper.
  */
 export function createTerrainMaterials() {
   const dirtTex = createDirtTexture();
   const stoneTex = createStoneTexture();
   const ironTex = createIronTexture();
   const metalSheetTex = createMetalSheetTexture();
+  const coalTex = createCoalTexture();
   const ironEnvMap = createIronEnvMap();
 
   const bedrock = new THREE.MeshStandardMaterial({
@@ -316,19 +348,30 @@ export function createTerrainMaterials() {
     envMapIntensity: 0.46,
   });
 
+  // Dark desaturated Coal ore (3 pickaxe hits, explosion-immune)
+  const coal = new THREE.MeshStandardMaterial({
+    map: coalTex,
+    vertexColors: true,
+    flatShading: true,
+    roughness: 0.91,
+    metalness: 0.08,
+  });
+
   return {
-    byId: [bedrock, dirt, stone, iron, metalSheet],
+    byId: [bedrock, dirt, stone, iron, metalSheet, coal],
     dispose() {
       dirtTex.dispose();
       stoneTex.dispose();
       ironTex.dispose();
       metalSheetTex.dispose();
+      coalTex.dispose();
       ironEnvMap.dispose();
       bedrock.dispose();
       dirt.dispose();
       stone.dispose();
       iron.dispose();
       metalSheet.dispose();
+      coal.dispose();
     },
   };
 }

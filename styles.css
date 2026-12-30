@@ -247,18 +247,89 @@ textarea {
 }
 
 .slot {
-  min-width: 96px;
-  padding: 5px 10px;
+  min-width: 92px;
+  padding: 5px 9px 4px;
   border-radius: 3px;
   background: rgba(10, 10, 14, 0.80);
   border: 2px solid rgba(255, 255, 255, 0.18);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   position: relative;
   opacity: 0.68;
   transition: opacity 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.slot-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.slot-count {
+  position: absolute;
+  top: 3px;
+  right: 5px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #ffd37d;
+}
+
+/* Crafting Progress Bar HUD */
+#craft-progress-wrap {
+  position: fixed;
+  bottom: 112px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  width: 270px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: rgba(12, 10, 15, 0.90);
+  border: 2px solid #b88b44;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.craft-progress-icon {
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.craft-progress-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.craft-progress-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f6e7cc;
+}
+
+.craft-progress-track {
+  width: 100%;
+  height: 9px;
+  background: rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(255, 200, 120, 0.32);
+}
+
+#craft-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #c96a1c, #f5b342);
 }
 
 .slot.active {
@@ -1174,13 +1245,282 @@ kbd {
   line-height: 1;
 }
 
-/* Empty Crafting Page (reserved for upcoming crafting mechanics) */
-.inv-crafting-empty {
+/* Placed Furnace Menu (Blank Interior + Pick Up Button) */
+.furnace-frame {
+  width: 392px;
+  min-height: 410px;
+  background: rgba(15, 11, 14, 0.96);
+  border: 2px solid #8a6a38;
+  box-shadow:
+    inset 0 0 0 2px rgba(22, 15, 18, 0.95),
+    inset 0 0 0 4px rgba(212, 165, 78, 0.22),
+    0 24px 64px rgba(0, 0, 0, 0.85);
+  padding: 18px 20px 18px;
+  border-radius: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.furnace-blank-body {
   flex: 1;
-  min-height: 520px;
-  border: 1px dashed rgba(186, 144, 74, 0.18);
-  background: rgba(7, 6, 10, 0.52);
+  min-height: 270px;
+  border: 1px solid rgba(186, 144, 74, 0.22);
+  background: rgba(8, 6, 10, 0.72);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.92);
   border-radius: 2px;
+}
+
+.furnace-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Interactable 3-Slot Hotbar inside Inventory Panel */
+.inv-hotbar-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(186, 144, 74, 0.30);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.inv-hotbar-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #c99d55;
+}
+
+.inv-hotbar-slots {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.inv-hotbar-slot {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  background: linear-gradient(180deg, rgba(8, 7, 11, 0.94), rgba(18, 15, 22, 0.90));
+  border: 2px solid #6b5431;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.88);
+  border-radius: 2px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.1s ease, background 0.1s ease;
+}
+
+.inv-hotbar-slot:hover {
+  border-color: #d9a446;
+  background: rgba(38, 28, 18, 0.94);
+}
+
+.inv-hotbar-slot.active-selected {
+  border-color: #ffbe63;
+  box-shadow: inset 0 0 10px rgba(255, 178, 92, 0.25);
+}
+
+.inv-hotbar-key {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b59d7a;
+  pointer-events: none;
+}
+
+.inv-hotbar-slot img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+/* Crafting Page UI */
+.craft-recipe-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.craft-recipe-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  background: rgba(16, 13, 20, 0.88);
+  border: 2px solid #4c4236;
+  border-radius: 2px;
+  color: #efe2cc;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.1s ease, background 0.1s ease;
+}
+
+.craft-recipe-row:hover {
+  border-color: #c99d55;
+  background: rgba(34, 26, 18, 0.92);
+}
+
+.craft-recipe-row.selected {
+  border-color: #ffd37d;
+  background: rgba(44, 31, 18, 0.96);
+}
+
+.craft-recipe-row img {
+  width: 30px;
+  height: 30px;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.craft-recipe-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.craft-recipe-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f7ebd6;
+}
+
+.craft-recipe-status {
+  font-size: 11px;
+  color: #9e9384;
+}
+
+.craft-recipe-status.ready {
+  color: #79d48d;
+}
+
+.craft-detail-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background: rgba(9, 8, 12, 0.88);
+  border: 2px solid #6b5431;
+  border-radius: 2px;
+}
+
+.craft-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(186, 144, 74, 0.25);
+}
+
+.craft-output-box {
+  width: 64px;
+  height: 64px;
+  border: 2px solid #b88b44;
+  background: rgba(24, 19, 16, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.craft-output-icon {
+  width: 50px;
+  height: 50px;
+  image-rendering: pixelated;
+}
+
+.craft-detail-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.craft-detail-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffd37d;
+}
+
+.craft-detail-time {
+  font-size: 12px;
+  color: #b8ab9a;
+}
+
+.craft-ingredients-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: auto;
+}
+
+.craft-ing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.craft-ing-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #efe2cc;
+}
+
+.craft-ing-left img {
+  width: 26px;
+  height: 26px;
+  image-rendering: pixelated;
+}
+
+.craft-ing-qty {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.craft-ing-qty.ok {
+  color: #6ee087;
+}
+
+.craft-ing-qty.missing {
+  color: #e86258;
+}
+
+.craft-confirm-btn {
+  margin-top: 8px;
+}
+
+.craft-confirm-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.craft-empty-hint {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: #8f8578;
+  border: 1px dashed rgba(186, 144, 74, 0.22);
+  min-height: 280px;
 }
 
 .inv-cursor-item {
