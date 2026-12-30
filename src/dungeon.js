@@ -809,7 +809,10 @@ export function generateCave(seedString) {
   }
 
   // Stamp grand Stone Ruins on Spawn, Tier 1, and Tier 2 (deliberately overlapping open structures!)
+  const chestCandidates = [];
   buildStoneCloister(centerX + 8, spawnFloorY, centerZ, 6, 6, 7);
+  // 1 closed chest inside the Spawn Cloister so players see one near the start!
+  chestCandidates.push({ gx: centerX + 9, gy: spawnFloorY + 3, gz: centerZ + 1 });
 
   for (const r of [...tier1Rooms, ...tier2Rooms]) {
     if (r.kind !== 'large') continue;
@@ -817,6 +820,12 @@ export function generateCave(seedString) {
 
     // Combine 2 intersecting open stone structures inside each large cavern for rich combined ruins!
     buildStoneCloister(r.x - 3, r.floorY, r.z - 2, 8, 8, 9);
+    // Place a closed chest inside the Stone Cloister / Sanctum POI floor
+    chestCandidates.push({
+      gx: r.x - 3 + (rng() - 0.5) * 5,
+      gy: r.floorY + 4,
+      gz: r.z - 2 + (rng() - 0.5) * 5,
+    });
 
     const comboRoll = rng();
     if (comboRoll < 0.45) {
@@ -884,6 +893,9 @@ export function generateCave(seedString) {
       pos: new THREE.Vector3(tx, ty, tz),
     });
   }
+  // Place closed chests on the Bottom Mega-Cavern Arena central dais & East balcony
+  chestCandidates.push({ gx: ax, gy: ay + 5, gz: az });
+  chestCandidates.push({ gx: ax + 22, gy: ay + 10, gz: az });
 
   // =========================================================================
   // 6. LARGE METAL PLATFORMS & CATWALK COMPLEXES — STAMPED ABSOLUTELY LAST!!
@@ -942,6 +954,8 @@ export function generateCave(seedString) {
         pos: new THREE.Vector3(tx, ty, tz),
       });
     }
+    // Place a closed chest on each large Metal Platform Complex deck (offset from center/torch)
+    chestCandidates.push({ gx: px + 2.5, gy: py + 4, gz: pz - 2.5 });
   }
 
   // Stamp large Metal Complexes LAST on:
@@ -2056,12 +2070,51 @@ export function generateCave(seedString) {
     spawnPoints.push({ pos: new THREE.Vector3(wx, wy, wz), yaw: yawToCenter });
   }
 
+  // Ground all POI Closed Chests cleanly onto solid floors with guaranteed open headroom & 3D collision!
+  const chests = [];
+  for (const cand of chestCandidates) {
+    const wx = gridToWorldX(cand.gx);
+    const wz = gridToWorldZ(cand.gz);
+    const probeStartY = gridToWorldY(cand.gy);
+    // Find the first solid floor below an air cell (avoid embedding inside ceilings)
+    let foundAir = false;
+    let floorY = null;
+    const minY = Math.max(gridToWorldY(2), probeStartY - 8.0);
+    for (let y = probeStartY; y >= minY; y -= 0.04) {
+      const d = sampleDensity(wx, y, wz);
+      if (d <= 0) {
+        foundAir = true;
+      } else if (foundAir && d > 0) {
+        floorY = y + 0.02;
+        break;
+      }
+    }
+    if (floorY === null) continue;
+    // Verify generous open space above the chest & don't stack two chests on top of each other
+    if (sampleDensity(wx, floorY + 0.55, wz) > 0 || sampleDensity(wx, floorY + 1.15, wz) > 0) continue;
+    if (chests.some((c) => Math.hypot(c.pos.x - wx, c.pos.y - floorY, c.pos.z - wz) < 2.2)) continue;
+
+    chests.push({
+      id: `chest_${chests.length}`,
+      pos: new THREE.Vector3(wx, floorY, wz),
+      radius: 0.46,
+      height: 0.78,
+    });
+  }
+
   // --- Smoothed Invisible Collision-Net Capsule Collision ---
   const _n = new THREE.Vector3();
   const _sc = new THREE.Vector3();
   const VISUAL_MARGIN = 0.0;
 
   function hasWalkableSupport(pos) {
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
+      if (dXZ <= c.radius + 0.38 && Math.abs(pos.y - (c.pos.y + c.height)) < 0.14) {
+        return true;
+      }
+    }
     const footR = 0.38;
     sampleCollisionNormal(pos.x, pos.y + footR, pos.z, _n);
     if (_n.y < WALKABLE_NORMAL_Y) return false;
@@ -2078,6 +2131,14 @@ export function generateCave(seedString) {
     [0, 0], [0.28, 0], [-0.28, 0], [0, 0.28], [0, -0.28],
   ];
   function canJumpOffTerrain(pos) {
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      const dXZ = Math.hypot(pos.x - c.pos.x, pos.z - c.pos.z);
+      const topY = c.pos.y + c.height;
+      if (dXZ <= c.radius + 0.38 && pos.y >= topY - 0.15 && pos.y <= topY + 0.44) {
+        return true;
+      }
+    }
     const maxProbeDepth = 0.44;
     const step = 0.07;
 
@@ -2181,6 +2242,37 @@ export function generateCave(seedString) {
       }
     }
 
+    // 3D solid collision against POI Closed Chests (players walk around or jump onto chests!)
+    const playerR = 0.38;
+    for (let i = 0; i < chests.length; i++) {
+      const c = chests[i];
+      const dx = pos.x - c.pos.x;
+      const dz = pos.z - c.pos.z;
+      const minDist = c.radius + playerR;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= minDist * minDist) continue;
+
+      const topY = c.pos.y + c.height;
+      if (pos.y >= topY - 0.26 && pos.y <= topY + 0.06 && vel.y <= 0.15) {
+        pos.y = topY;
+        vel.y = 0;
+        grounded = true;
+        groundNormalY = 1.0;
+      } else if (pos.y < topY - 0.22 && pos.y + 1.65 > c.pos.y) {
+        const d = Math.sqrt(d2);
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        const push = minDist - d;
+        pos.x += nx * push;
+        pos.z += nz * push;
+        const vn = vel.x * nx + vel.z * nz;
+        if (vn < 0) {
+          vel.x -= nx * vn;
+          vel.z -= nz * vn;
+        }
+      }
+    }
+
     return { grounded, groundNormalY };
   }
 
@@ -2257,6 +2349,18 @@ export function generateCave(seedString) {
         pos.addScaledVector(_projNorm, radius * 0.35);
         return true;
       }
+      // Fireballs also collide with 3D POI chests
+      for (let ci = 0; ci < chests.length; ci++) {
+        const c = chests[ci];
+        if (pos.y >= c.pos.y && pos.y <= c.pos.y + c.height + radius) {
+          const dx = pos.x - c.pos.x;
+          const dz = pos.z - c.pos.z;
+          const rSum = c.radius + radius;
+          if (dx * dx + dz * dz < rSum * rSum) {
+            return true;
+          }
+        }
+      }
     }
     return false;
   }
@@ -2265,6 +2369,7 @@ export function generateCave(seedString) {
     mesh: group,
     spawnPoints,
     naturalTorches,
+    chests,
     buildNextChunks,
     ensureChunksNear,
     getCellsSurfaceHighlight,

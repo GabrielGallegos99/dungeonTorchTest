@@ -27,6 +27,22 @@ body {
   image-rendering: pixelated;
 }
 
+/* Client-side 2D First-Person Sprite Overlay (exact 200x125 aspect, bottom-pinned) */
+#viewmodel-canvas {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100vw, 160vh);
+  height: auto;
+  aspect-ratio: 200 / 125;
+  pointer-events: none;
+  z-index: 6;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
 .hidden {
   display: none !important;
 }

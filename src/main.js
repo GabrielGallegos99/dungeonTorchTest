@@ -2,12 +2,15 @@ import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
 import { createLocalPlayer } from './player.js';
 import { createRemotePlayer } from './remotePlayer.js';
-import { createTorch, createFireball, createExplosionEffect, createHitChipsEffect } from './torch.js';
+import { createTorch, createFireball, createClosedChestSprite, createExplosionEffect, createHitChipsEffect } from './torch.js';
+import { createViewmodelOverlay } from './sprites.js';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js';
 import { createSoundEngine } from './audio.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
+const viewmodelCanvas = document.getElementById('viewmodel-canvas');
+const viewmodelOverlay = createViewmodelOverlay(viewmodelCanvas);
 const damageFlash = document.getElementById('damage-flash');
 const crosshair = document.getElementById('crosshair');
 const pickupPrompt = document.getElementById('pickup-prompt');
@@ -190,8 +193,9 @@ const PICKAXE_REACH = 2.7; // Reduced by 25% from 3.6m
 const PARTNER_CLOAK_PALETTE = [0x4f5b6e, 0x475e4b, 0x6b454b, 0x6e5c42];
 
 const remotePlayers = new Map(); // peerId -> RemotePlayer instance
-const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep }
+const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
+const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
 const activeEffects = [];
 
 // Authoritative voxel-state registry: guarantees 100% identical terrain across all 4 players!
@@ -262,6 +266,12 @@ function clearWorldEntities() {
   }
   activeFireballs.clear();
 
+  for (const ch of worldChests) {
+    scene.remove(ch.group);
+    ch.dispose();
+  }
+  worldChests.length = 0;
+
   // Finish & free any remaining particle effects cleanly
   for (const eff of activeEffects) {
     eff.update(99);
@@ -294,7 +304,7 @@ function spawnDroppedTorch(id, pos, vel, { asleep = false } = {}) {
   scene.add(worldLight);
 
   torch.group.position.copy(pos);
-  torch.group.rotation.set(0.14, Math.random() * Math.PI * 2, 0.06);
+  torch.setSpinAngle(0);
   scene.add(torch.group);
 
   droppedTorches.set(id, {
@@ -304,6 +314,7 @@ function spawnDroppedTorch(id, pos, vel, { asleep = false } = {}) {
     torch,
     worldLight,
     asleep,
+    spinAngle: 0,
   });
 }
 
@@ -591,6 +602,7 @@ function updateHotbarUI({ hasTorch, selectedSlot }) {
   slotStaff.classList.toggle('active', selectedSlot === 'staff');
   slotPickaxe.classList.toggle('active', selectedSlot === 'pickaxe');
   slotTorchSub.textContent = hasTorch ? 'Bright' : 'Dropped';
+  viewmodelOverlay.resetAnimations();
 }
 
 // --- Local Player ---
@@ -619,6 +631,7 @@ const localPlayer = createLocalPlayer(camera, canvas, {
   },
   onCastFireball(origin, vel) {
     const id = makeEntityId('fb');
+    viewmodelOverlay.triggerFireballCast();
     spawnFireball(id, origin, vel, true);
     sound.playFireballShoot(0);
     net?.sendEvent({
@@ -629,6 +642,7 @@ const localPlayer = createLocalPlayer(camera, canvas, {
     });
   },
   onMineSwing(origin, dir) {
+    viewmodelOverlay.triggerPickaxeSwing();
     if (!activeCave) return;
     const hit = activeCave.raycastMineCone(origin, dir, PICKAXE_REACH);
     if (hit && hit.cells.length > 0) {
@@ -685,10 +699,19 @@ function buildCave(seedNum) {
   activeCave = generateCave(fullSeed);
   scene.add(activeCave.mesh);
 
-  // Spawn natural pick-upable POI torches planted on Metal Platforms
+  // Spawn natural pick-upable POI torches planted on Metal Platforms & Arena
   if (Array.isArray(activeCave.naturalTorches)) {
     for (const nt of activeCave.naturalTorches) {
       spawnDroppedTorch(nt.tid, nt.pos, new THREE.Vector3(0, 0, 0), { asleep: true });
+    }
+  }
+
+  // Spawn 2D camera-facing Closed Isometric Chest sprites grounded on POI floors (with 3D collision!)
+  if (Array.isArray(activeCave.chests)) {
+    for (const c of activeCave.chests) {
+      const chestSprite = createClosedChestSprite(c.pos);
+      scene.add(chestSprite.group);
+      worldChests.push(chestSprite);
     }
   }
 
@@ -1110,17 +1133,18 @@ function animate() {
         const { grounded, shouldSleep } = activeCave.stepTorchProjectile(t.pos, t.vel, dt);
         t.torch.group.position.copy(t.pos);
         if (!grounded) {
-          t.torch.group.rotation.x += dt * 3.6;
-          t.torch.group.rotation.z += dt * 1.6;
+          // Rotate sprite around in 2D screen-plane while flying, keeping flat orientation toward camera!
+          t.spinAngle += dt * 7.8;
         } else {
-          t.torch.group.rotation.x += (0.14 - t.torch.group.rotation.x) * Math.min(1, dt * 12);
-          t.torch.group.rotation.z += (0.06 - t.torch.group.rotation.z) * Math.min(1, dt * 12);
+          // Settle upright cleanly on the floor
+          const wrapped = ((t.spinAngle + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+          t.spinAngle = wrapped * Math.exp(-14 * dt);
         }
         if (shouldSleep) {
           t.asleep = true;
-          t.torch.group.rotation.x = 0.14;
-          t.torch.group.rotation.z = 0.06;
+          t.spinAngle = 0;
         }
+        t.torch.setSpinAngle(t.spinAngle);
       }
 
       t.torch.update(elapsed);
@@ -1192,6 +1216,64 @@ function animate() {
       pickupPrompt.classList.add('hidden');
     }
 
+    // Gather active 3D dynamic lights to shade non-emissive 2D sprites (Chests, Partners, Pickaxe HUD)
+    const activeLights = [];
+    const localLight = localPlayer.getActiveLightInfo();
+    if (localLight) activeLights.push(localLight);
+    for (const rp of remotePlayers.values()) {
+      const rl = rp.getActiveLightInfo();
+      if (rl) activeLights.push(rl);
+    }
+    for (const t of droppedTorches.values()) {
+      activeLights.push({
+        x: t.worldLight.position.x,
+        y: t.worldLight.position.y,
+        z: t.worldLight.position.z,
+        intensity: t.worldLight.intensity,
+        distance: 46,
+        decay: 1.05,
+        r: 1.0,
+        g: 0.62,
+        b: 0.30,
+      });
+    }
+    for (const f of activeFireballs.values()) {
+      if (f.worldLight.visible) {
+        activeLights.push({
+          x: f.worldLight.position.x,
+          y: f.worldLight.position.y,
+          z: f.worldLight.position.z,
+          intensity: f.worldLight.intensity,
+          distance: 14,
+          decay: 1.7,
+          r: 1.0,
+          g: 0.45,
+          b: 0.15,
+        });
+      }
+    }
+
+    for (const ch of worldChests) {
+      ch.updateLighting(activeLights);
+    }
+    for (const rp of remotePlayers.values()) {
+      rp.updateLighting(activeLights);
+    }
+
+    // Update client-side 2D Aseprite GIF first-person viewmodel overlay
+    const vmState = localPlayer.getViewmodelState();
+    let handBrightness = 0.42;
+    for (const L of activeLights) {
+      const d = Math.hypot(camera.position.x - L.x, camera.position.y - L.y, camera.position.z - L.z);
+      if (d < L.distance) {
+        handBrightness += (L.intensity * 0.12) * Math.max(0, 1 - d / L.distance) / (1 + d * 0.25);
+      }
+    }
+    viewmodelOverlay.update(dt, {
+      ...vmState,
+      lightBrightness: handBrightness,
+    });
+
     const sendInterval = net?.isP2PActive() ? P2P_SEND_INTERVAL : RELAY_SEND_INTERVAL;
     netAccumulator += dt;
     if (net && netAccumulator >= sendInterval) {
@@ -1206,6 +1288,7 @@ function animate() {
     }
   } else {
     localPlayer.updateTorch(elapsed);
+    viewmodelOverlay.update(dt, { activeItem: 'none', visible: false });
   }
 
   renderer.render(scene, camera);

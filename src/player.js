@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { createTorch, createFireStaff, createPickaxe } from './torch.js';
 import { WALKABLE_NORMAL_Y } from './dungeon.js';
 
 const EYE_HEIGHT = 1.50;
@@ -61,24 +60,43 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
 
   const keys = new Set();
 
-  // Held viewmodels attached to camera
-  const torch = createTorch({ isLocal: true });
-  torch.group.position.set(0.36, -0.34, -0.54);
-  torch.group.rotation.set(0.14, 0, -0.06);
-  camera.add(torch.group);
+  // First-person held items are rendered as 2D client-side HUD GIF overlays (no 3D viewmodel meshes!).
+  // We keep only the invisible 3D PointLights attached to the camera for real cave illumination.
+  const torchBaseIntensity = 9.5;
+  const torchLight = new THREE.PointLight(0xff9240, torchBaseIntensity, 46, 1.05);
+  torchLight.position.set(0.18, -0.04, -0.20);
+  camera.add(torchLight);
 
-  const staff = createFireStaff({ isLocal: true });
-  staff.group.position.set(0.38, -0.38, -0.56);
-  staff.group.rotation.set(0.16, -0.10, -0.05);
-  staff.group.visible = false;
-  staff.light.visible = false;
-  camera.add(staff.group);
+  const staffBaseIntensity = 3.2;
+  const staffLight = new THREE.PointLight(0xff5e1f, staffBaseIntensity, 6.0, 2.0);
+  staffLight.position.set(0.0, -0.10, -0.24);
+  staffLight.visible = false;
+  camera.add(staffLight);
 
-  const pickaxe = createPickaxe();
-  pickaxe.group.position.set(0.38, -0.30, -0.52);
-  pickaxe.group.rotation.set(0.18, -0.12, 0.08);
-  pickaxe.group.visible = false;
-  camera.add(pickaxe.group);
+  const lightPhaseOffset = Math.random() * 100;
+  let vmBobX = 0;
+  let vmBobY = 0;
+
+  function updateHeldLights(elapsed) {
+    const t = elapsed + lightPhaseOffset;
+    if (torchLight.visible) {
+      const flicker =
+        Math.sin(t * 7.3) * 0.07
+        + Math.sin(t * 17.1) * 0.045
+        + Math.sin(t * 29.7) * 0.025;
+      torchLight.intensity = torchBaseIntensity * (1 + flicker);
+      torchLight.position.set(
+        0.18 + Math.sin(t * 13.4) * 0.014,
+        -0.04,
+        -0.20 + Math.cos(t * 11.2) * 0.014
+      );
+    }
+    if (staffLight.visible) {
+      const pulse = Math.sin(t * 6.5) * 0.12 + Math.sin(t * 15.2) * 0.06;
+      const castFlash = castAnim > 0 ? Math.sin(castAnim * Math.PI) * 5.5 : 0;
+      staffLight.intensity = staffBaseIntensity * (1 + pulse) + castFlash;
+    }
+  }
 
   const forward = new THREE.Vector3();
   const right = new THREE.Vector3();
@@ -94,11 +112,8 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
 
   function syncHeldVisuals() {
     const active = getActiveItem();
-    torch.group.visible = active === 'torch';
-    torch.light.visible = active === 'torch';
-    staff.group.visible = active === 'staff';
-    staff.light.visible = active === 'staff';
-    pickaxe.group.visible = active === 'pickaxe';
+    torchLight.visible = active === 'torch';
+    staffLight.visible = active === 'staff';
     callbacks.onInventoryChange?.({ hasTorch, selectedSlot, activeItem: active });
   }
 
@@ -505,35 +520,11 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     const headBob = Math.sin(bobTimer) * 0.036 * bobScale;
     syncCamera(headBob, cave);
 
-    const swayX = Math.cos(bobTimer * 0.5) * 0.02 * bobScale;
-    const swayY = Math.abs(Math.sin(bobTimer * 0.5)) * -0.02 * bobScale
-      + Math.sin(elapsed * 1.8) * 0.005
-      - equipAnim * 0.16;
+    // Subtle 2D pixel-space bob for client-side HUD overlay (downward-only so wrists stay anchored)
+    vmBobX = Math.cos(bobTimer * 0.5) * 2.2 * bobScale;
+    vmBobY = Math.abs(Math.sin(bobTimer * 0.5)) * 3.0 * bobScale;
 
-    torch.group.position.set(0.36 + swayX, -0.34 + swayY, -0.54);
-
-    const castKick = Math.sin(castAnim * Math.PI);
-    staff.group.position.set(
-      0.38 + swayX,
-      -0.38 + swayY + castKick * 0.05,
-      -0.56 + castKick * 0.10
-    );
-    staff.group.rotation.set(0.16 + castKick * 0.28, -0.10, -0.05);
-
-    const swingCurve = Math.sin(swingAnim * Math.PI);
-    pickaxe.group.position.set(
-      0.38 + swayX - swingCurve * 0.10,
-      -0.30 + swayY - swingCurve * 0.08,
-      -0.52 - swingCurve * 0.16
-    );
-    pickaxe.group.rotation.set(
-      0.18 - swingCurve * 1.15,
-      -0.12 + swingCurve * 0.25,
-      0.08 + swingCurve * 0.22
-    );
-
-    if (torch.group.visible) torch.update(elapsed);
-    if (staff.group.visible) staff.update(elapsed);
+    updateHeldLights(elapsed);
   }
 
   function requestLock() {
@@ -571,6 +562,32 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     };
   }
 
+  function getViewmodelState() {
+    const active = getActiveItem();
+    return {
+      activeItem: active,
+      isMining: primaryHeld && locked && active === 'pickaxe',
+      bobOffsetX: vmBobX,
+      bobOffsetY: vmBobY,
+      equipOffset: equipAnim * 22,
+      visible: !dead && active !== 'none',
+    };
+  }
+
+  function getActiveLightInfo() {
+    if (torchLight.visible) {
+      const wp = new THREE.Vector3();
+      torchLight.getWorldPosition(wp);
+      return { x: wp.x, y: wp.y, z: wp.z, intensity: torchLight.intensity, distance: 46, decay: 1.05, r: 1.0, g: 0.62, b: 0.30 };
+    }
+    if (staffLight.visible) {
+      const wp = new THREE.Vector3();
+      staffLight.getWorldPosition(wp);
+      return { x: wp.x, y: wp.y, z: wp.z, intensity: staffLight.intensity, distance: 6.0, decay: 2.0, r: 1.0, g: 0.42, b: 0.16 };
+    }
+    return null;
+  }
+
   syncHeldVisuals();
 
   return {
@@ -578,10 +595,12 @@ export function createLocalPlayer(camera, domElement, callbacks = {}) {
     velocity,
     spawnAt,
     update,
-    updateTorch: (elapsed) => torch.update(elapsed),
+    updateTorch: (elapsed) => updateHeldLights(elapsed),
     requestLock,
     getAimRay,
     getActiveItem,
+    getViewmodelState,
+    getActiveLightInfo,
     getNetworkState,
     applyDamage,
     applyImpulse,
