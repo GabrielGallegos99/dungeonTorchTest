@@ -67,6 +67,8 @@
       <span id="hud-status-text">Waiting for 2nd player...</span>
       <span class="hud-sep">•</span>
       <span id="hud-seed-text">Seed: --</span>
+      <span class="hud-sep">•</span>
+      <span id="hud-pixel-text">Pixel: 3x</span>
     </div>
   </div>
 
@@ -80,8 +82,16 @@
         <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Switch<br />
         <kbd>LMB</kbd> Throw / Cast / Hold Mine &nbsp;•&nbsp;
         <kbd>E</kbd> / <kbd>RMB</kbd> Pick Up Torch &nbsp;•&nbsp;
+        <kbd>[</kbd><kbd>]</kbd> Pixelate &nbsp;•&nbsp;
         <kbd>Esc</kbd> Cursor
       </p>
+      <div class="setting-row">
+        <div class="setting-header">
+          <label for="pause-pixel-slider" class="setting-label">Camera Pixelation</label>
+          <span id="pause-pixel-value" class="setting-value">3x</span>
+        </div>
+        <input id="pause-pixel-slider" class="pixel-slider" type="range" min="1" max="8" step="1" value="3" />
+      </div>
       <div class="button-row">
         <button id="btn-resume" class="primary-btn" type="button">Resume</button>
         <button id="btn-pause-copy" class="secondary-btn" type="button">Copy Invite Link</button>
@@ -125,6 +135,14 @@
         />
         <button id="btn-join" class="secondary-btn" type="submit">Join</button>
       </form>
+
+      <div class="setting-row setting-row-lobby">
+        <div class="setting-header">
+          <label for="lobby-pixel-slider" class="setting-label">Camera Pixelation</label>
+          <span id="lobby-pixel-value" class="setting-value">3x</span>
+        </div>
+        <input id="lobby-pixel-slider" class="pixel-slider" type="range" min="1" max="8" step="1" value="3" />
+      </div>
 
       <p id="lobby-note" class="note">
         Up to 4 players per cave. Share the 4-letter code or invite link — abandoned caves are cleaned up automatically.

@@ -21,6 +21,12 @@ body {
   height: 100%;
 }
 
+#game-canvas.pixelated {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
 .hidden {
   display: none !important;
 }
@@ -284,6 +290,10 @@ body {
   background: radial-gradient(circle at center, rgba(28, 18, 12, 0.42), rgba(3, 3, 5, 0.88));
 }
 
+#pause-overlay {
+  background: radial-gradient(circle at center, rgba(20, 14, 10, 0.24), rgba(3, 3, 5, 0.72));
+}
+
 .panel {
   width: min(380px, 92vw);
   background: rgba(14, 13, 18, 0.92);
@@ -437,4 +447,50 @@ kbd {
   gap: 8px;
   justify-content: center;
   flex-wrap: wrap;
+}
+
+/* Pixelation Slider Control */
+.setting-row {
+  margin: 0 auto 18px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 190, 120, 0.16);
+  text-align: left;
+}
+
+.setting-row-lobby {
+  margin: 16px 0 0;
+}
+
+.setting-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.setting-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cbbba7;
+}
+
+.setting-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffb86b;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 160, 70, 0.14);
+}
+
+.pixel-slider {
+  width: 100%;
+  height: 6px;
+  cursor: pointer;
+  accent-color: #d97a2b;
 }

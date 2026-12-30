@@ -30,6 +30,7 @@ const hudRoomCode = document.getElementById('hud-room-code');
 const hudStatusDot = document.getElementById('hud-status-dot');
 const hudStatusText = document.getElementById('hud-status-text');
 const hudSeedText = document.getElementById('hud-seed-text');
+const hudPixelText = document.getElementById('hud-pixel-text');
 const btnCopyLink = document.getElementById('btn-copy-link');
 const btnNewCave = document.getElementById('btn-new-cave');
 
@@ -38,18 +39,61 @@ const btnHost = document.getElementById('btn-host');
 const joinForm = document.getElementById('join-form');
 const roomInput = document.getElementById('room-input');
 const lobbyNote = document.getElementById('lobby-note');
+const lobbyPixelSlider = document.getElementById('lobby-pixel-slider');
+const lobbyPixelValue = document.getElementById('lobby-pixel-value');
 
 const pauseOverlay = document.getElementById('pause-overlay');
+const pausePixelSlider = document.getElementById('pause-pixel-slider');
+const pausePixelValue = document.getElementById('pause-pixel-value');
 const btnResume = document.getElementById('btn-resume');
 const btnPauseCopy = document.getElementById('btn-pause-copy');
 const btnLeave = document.getElementById('btn-leave');
 
 // --- Three.js Scene Setup ---
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
+
+// --- Camera Pixelation Filter (adjustable 1 = Off/Native up to 8 = 8x chunky retro pixels) ---
+const PIXEL_STORAGE_KEY = 'torchlight_pixelation';
+let pixelationLevel = 3;
+try {
+  const saved = Number(window.localStorage.getItem(PIXEL_STORAGE_KEY));
+  if (Number.isFinite(saved) && saved >= 1 && saved <= 8) {
+    pixelationLevel = Math.round(saved);
+  }
+} catch {
+  // Ignore restricted storage environments
+}
+
+function applyPixelation(level) {
+  const clamped = Math.max(1, Math.min(8, Math.round(Number(level) || 1)));
+  pixelationLevel = clamped;
+
+  try {
+    window.localStorage.setItem(PIXEL_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore restricted storage environments
+  }
+
+  const isPixelated = clamped > 1;
+  canvas.classList.toggle('pixelated', isPixelated);
+
+  // Render into a scaled-down WebGL framebuffer while CSS scales the canvas full-screen with nearest-neighbor
+  renderer.setPixelRatio(isPixelated ? 1 : Math.min(window.devicePixelRatio, 2));
+  const bufW = Math.max(1, Math.floor(window.innerWidth / clamped));
+  const bufH = Math.max(1, Math.floor(window.innerHeight / clamped));
+  renderer.setSize(bufW, bufH, false);
+
+  const label = isPixelated ? `${clamped}x` : 'Off';
+  if (pausePixelSlider) pausePixelSlider.value = String(clamped);
+  if (pausePixelValue) pausePixelValue.textContent = label;
+  if (lobbyPixelSlider) lobbyPixelSlider.value = String(clamped);
+  if (lobbyPixelValue) lobbyPixelValue.textContent = label;
+  if (hudPixelText) hudPixelText.textContent = `Pixel: ${label}`;
+}
+
+applyPixelation(pixelationLevel);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x030305);
@@ -982,6 +1026,25 @@ pauseOverlay.addEventListener('click', (e) => {
   }
 });
 
+for (const slider of [pausePixelSlider, lobbyPixelSlider]) {
+  if (!slider) continue;
+  slider.addEventListener('input', (e) => {
+    applyPixelation(e.target.value);
+  });
+  slider.addEventListener('click', (e) => e.stopPropagation());
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!inGame) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.code === 'BracketLeft') {
+    applyPixelation(pixelationLevel - 1);
+  } else if (e.code === 'BracketRight') {
+    applyPixelation(pixelationLevel + 1);
+  }
+});
+
 canvas.addEventListener('click', () => {
   if (inGame && !localPlayer.isLocked()) {
     localPlayer.requestLock();
@@ -993,7 +1056,7 @@ document.addEventListener('pointerlockchange', updateOverlays);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  applyPixelation(pixelationLevel);
 });
 
 // Clean up cave memory & relay subscriptions if the browser tab is closed
