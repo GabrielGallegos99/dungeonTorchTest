@@ -897,6 +897,27 @@ export function generateCave(seedString) {
   chestCandidates.push({ gx: ax, gy: ay + 5, gz: az });
   chestCandidates.push({ gx: ax + 22, gy: ay + 10, gz: az });
 
+  // Generate visible Iron ore veins embedded right along the outer rock edges of the Bottom Mega-Cavern Arena!
+  for (let v = 0; v < 8; v++) {
+    const ang = (v / 8) * Math.PI * 2 + 0.22 + (rng() - 0.5) * 0.18;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const probeY = Math.min(SIZE_Y - 6, ay + 2);
+    // March outward from outside the 8-pillar ring (r=23) until hitting the Arena's natural outer rock wall
+    for (let r = 23; r <= 44; r += 1) {
+      const gx = Math.round(ax + cosA * r);
+      const gz = Math.round(az + sinA * r);
+      if (gx < 4 || gx > SIZE_X - 5 || gz < 4 || gz > SIZE_Z - 5) break;
+      if (density[idx(gx, probeY, gz)] > 0.15) {
+        // Skip if this edge spot is part of the stone balconies directly East/West
+        if (Math.abs(gx - ax) >= 18 && Math.abs(gx - ax) <= 26 && Math.abs(gz - az) <= 11) break;
+        const veinY = ay + 1.5 + rng() * 2.2;
+        paintMaterialEllipsoid(gx, veinY, gz, 2.4, 2.0, 2.4, MAT_IRON, 0.22, true);
+        break;
+      }
+    }
+  }
+
   // =========================================================================
   // 6. LARGE METAL PLATFORMS & CATWALK COMPLEXES — STAMPED ABSOLUTELY LAST!!
   //    (Guarantees stone structures NEVER replace or carve into metal platforms!)

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js';
+import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET } from './dungeon.js?v=7';
 import { createLocalPlayer } from './player.js?v=6';
 import { createRemotePlayer } from './remotePlayer.js?v=6';
 import { createTorch, createFireball, createClosedChestSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=6';
@@ -247,6 +247,7 @@ let selectedClassId = 'dwarf';
 let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
 let charSheetOpen = false;
 let openChestId = null; // Non-null chestId when viewing a 5x5 chest alongside Inventory!
+let chestOpenedAt = 0; // Guard against same-keypress KeyE immediately re-closing the chest!
 let activeInvTab = 'inventory'; // 'inventory' | 'crafting'
 
 /**
@@ -1623,6 +1624,8 @@ function openChestUI(chestId) {
   if (!inGame || localPlayer.isDead() || !chestId) return;
   openChestId = chestId;
   charSheetOpen = true;
+  chestOpenedAt = performance.now();
+  // Always open player's Inventory tab right beside the 5x5 Chest for fast transfers!
   setInventoryTab('inventory');
   sound.playChestOpen();
 
@@ -2069,7 +2072,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyF' && !e.repeat) {
     e.preventDefault();
     toggleCharacterSheet();
-  } else if (e.code === 'KeyE' && !e.repeat && openChestId) {
+  } else if (e.code === 'KeyE' && !e.repeat && openChestId && (performance.now() - chestOpenedAt > 120)) {
     e.preventDefault();
     toggleCharacterSheet(false);
   } else if (e.code === 'Escape' && charSheetOpen) {
