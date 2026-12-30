@@ -7,7 +7,8 @@ import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait 
 import { createEnemyManager } from './enemies.js?v=4';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=4';
 import { createSoundEngine } from './audio.js?v=4';
-import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=4';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=5';
+import { INV_COLS, INV_ROWS, EQUIP_SLOT_KEYS, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=5';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('game-canvas');
@@ -45,6 +46,15 @@ const charAbilityStats = document.getElementById('char-ability-stats');
 const charGearList = document.getElementById('char-gear-list');
 const charSkillList = document.getElementById('char-skill-list');
 const btnCloseCharSheet = document.getElementById('btn-close-charsheet');
+
+const tabInvInventory = document.getElementById('tab-inv-inventory');
+const tabInvCrafting = document.getElementById('tab-inv-crafting');
+const invPageInventory = document.getElementById('inv-page-inventory');
+const invPageCrafting = document.getElementById('inv-page-crafting');
+const invSyncBadge = document.getElementById('inv-sync-badge');
+const invGridEl = document.getElementById('inv-grid');
+const invGridItemsEl = document.getElementById('inv-grid-items');
+const invCursorItemEl = document.getElementById('inv-cursor-item');
 
 const hud = document.getElementById('hud');
 const hudRoomCode = document.getElementById('hud-room-code');
@@ -221,11 +231,14 @@ const localGrappleVis = createGrappleVisual(scene);
 const activeEffects = [];
 let roomJoinedAt = 0;
 
-// --- Active Player RPG Character Sheet ---
+// --- Active Player RPG Character Sheet & Server-Authoritative Inventory ---
 const characterSheet = createCharacterSheet('dwarf');
+const invAuthority = createInventoryAuthority();
+const invMirror = createInventoryMirror();
 let selectedClassId = 'dwarf';
 let pendingRoomChoice = null; // { code, hostRole } while Class Selection overlay is open
 let charSheetOpen = false;
+let activeInvTab = 'inventory'; // 'inventory' | 'crafting'
 
 /**
  * Single-Authority Simulation Host Election (immune to PC clock skew & join race conditions!):
@@ -349,6 +362,8 @@ function clearWorldEntities() {
   worldChests.length = 0;
 
   enemyManager.clear();
+  invAuthority.clear();
+  invMirror.reset();
 
   // Finish & free any remaining particle effects cleanly
   for (const eff of activeEffects) {
@@ -936,6 +951,12 @@ function buildCave(seedNum) {
     enemyManager.setupSpawner(activeCave.slimeSpawnerPos);
   }
 
+  // Initialize local player's authoritative inventory record on Host/Server
+  if (isSimulationAuthority()) {
+    const selfPid = net ? net.selfId : 'local';
+    invMirror.applySnapshot(invAuthority.serializePlayer(selfPid));
+  }
+
   const slotIndex = isHost ? 0 : 1 + (hashString(net?.selfId || String(Math.random())) % 3);
   const sp = activeCave.spawnPoints[slotIndex] || activeCave.spawnPoints[0];
   originalSpawn = { pos: sp.pos.clone(), yaw: sp.yaw };
@@ -1067,6 +1088,16 @@ function handleGameEvent(evt, senderId) {
       if (evt.l) sound.playGrappleLatch(d);
       else sound.playGrappleShoot(d);
     }
+  } else if (evt.kind === 'inv_intent') {
+    // Only the Single Authoritative Host/Server validates & executes client inventory intents!
+    if (isSimulationAuthority() && senderId && evt.intent) {
+      const { snapshot } = invAuthority.handleIntent(senderId, evt.intent);
+      net?.sendEvent({ kind: 'inv_sync', targetId: senderId, snap: snapshot });
+    }
+  } else if (evt.kind === 'inv_sync') {
+    if (net && evt.targetId === net.selfId && evt.snap) {
+      invMirror.applySnapshot(evt.snap);
+    }
   } else if (evt.kind === 'world_sync' && evt.seedNum === caveSeedNum) {
     if (Array.isArray(evt.d) && evt.d.length >= 4 && activeCave) {
       activeCave.applyVoxelDeltas(evt.d);
@@ -1156,23 +1187,123 @@ function renderCharacterSheetUI() {
     .map(([lbl, val]) => `<div class="char-stat-item"><span class="char-stat-label">${lbl}</span><span class="char-stat-val">${val}</span></div>`)
     .join('');
 
-  const loadoutNames = characterSheet.getLoadout().map((id) => ITEM_META[id]?.name || id).join(', ');
-  const eq = characterSheet.getEquipment();
-  const gearRows = [
-    ['Loadout', loadoutNames],
-    ['Weapon', eq.weapon?.name || 'Empty'],
-    ['Offhand', eq.offhand?.name || 'Empty'],
-    ['Armor', eq.armor?.name || 'Empty'],
-    ['Relic', eq.relic?.name || 'Empty'],
-  ];
-  charGearList.innerHTML = gearRows
-    .map(([slot, val]) => `<div class="char-list-row"><span class="char-muted">${slot}</span><span>${val}</span></div>`)
+  const loadoutNames = characterSheet.getLoadout().map((id) => ITEM_META[id]?.name || id);
+  charGearList.innerHTML = loadoutNames
+    .map((name, i) => `<div class="char-list-row"><span class="char-muted">Slot ${i + 1}</span><span>${name}</span></div>`)
     .join('');
 
   charSkillList.innerHTML = (def.skills || [])
     .map((sk) => `<div><strong>${sk.name}</strong><div class="char-muted">${sk.desc}</div></div>`)
     .join('');
+
+  renderInventoryUI();
 }
+
+// --- Server-Authoritative Diablo II / PoE Inventory UI & Page Flippers ---
+const INV_CELL_PX = 35;
+
+function setInventoryTab(tabName) {
+  activeInvTab = tabName === 'crafting' ? 'crafting' : 'inventory';
+  const isInv = activeInvTab === 'inventory';
+  tabInvInventory.classList.toggle('active', isInv);
+  tabInvInventory.setAttribute('aria-selected', String(isInv));
+  tabInvCrafting.classList.toggle('active', !isInv);
+  tabInvCrafting.setAttribute('aria-selected', String(!isInv));
+  invPageInventory.classList.toggle('hidden', !isInv);
+  invPageCrafting.classList.toggle('hidden', isInv);
+}
+
+function sendInventoryIntent(op, payload = {}) {
+  if (!inGame) return;
+  const intent = invMirror.makeIntent(op, payload);
+  const selfPid = net ? net.selfId : 'local';
+  if (isSimulationAuthority()) {
+    const { snapshot } = invAuthority.handleIntent(selfPid, intent);
+    invMirror.applySnapshot(snapshot);
+  } else {
+    net?.sendEvent({ kind: 'inv_intent', intent });
+  }
+}
+
+function buildInventoryGridUI() {
+  invGridEl.innerHTML = '';
+  for (let y = 0; y < INV_ROWS; y++) {
+    for (let x = 0; x < INV_COLS; x++) {
+      const cell = document.createElement('div');
+      cell.className = 'inv-cell';
+      cell.dataset.gx = String(x);
+      cell.dataset.gy = String(y);
+      cell.addEventListener('click', () => {
+        sendInventoryIntent('CLICK_GRID', { x, y });
+      });
+      invGridEl.appendChild(cell);
+    }
+  }
+
+  for (const btn of document.querySelectorAll('[data-equip-slot]')) {
+    btn.addEventListener('click', () => {
+      sendInventoryIntent('CLICK_EQUIP', { slot: btn.dataset.equipSlot });
+    });
+  }
+
+  tabInvInventory.addEventListener('click', () => setInventoryTab('inventory'));
+  tabInvCrafting.addEventListener('click', () => setInventoryTab('crafting'));
+
+  window.addEventListener('mousemove', (e) => {
+    if (!charSheetOpen || invCursorItemEl.classList.contains('hidden')) return;
+    invCursorItemEl.style.left = `${e.clientX + 12}px`;
+    invCursorItemEl.style.top = `${e.clientY + 12}px`;
+  });
+}
+
+function renderInventoryUI() {
+  if (invSyncBadge) {
+    invSyncBadge.textContent = isSimulationAuthority() ? 'Server Auth' : 'Server Synced';
+  }
+
+  // Update all 10 Equipment Slots in the Diablo II / PoE paperdoll
+  for (const slotKey of EQUIP_SLOT_KEYS) {
+    const btn = document.querySelector(`[data-equip-slot="${slotKey}"]`);
+    if (!btn) continue;
+    const item = invMirror.getEquippedItem(slotKey);
+    const itemSpan = btn.querySelector('.equip-slot-item');
+    btn.classList.toggle('occupied', Boolean(item));
+    if (itemSpan) {
+      itemSpan.textContent = item ? item.template.name : '';
+    }
+  }
+
+  // Render spatial grid items (1x1, 1x2, 2x2, 2x3) over the 10x5 backpack
+  invGridItemsEl.innerHTML = '';
+  for (const item of invMirror.getGridItems()) {
+    const tile = document.createElement('div');
+    tile.className = 'inv-item-tile';
+    tile.style.left = `${item.x * INV_CELL_PX + 1}px`;
+    tile.style.top = `${item.y * INV_CELL_PX + 1}px`;
+    tile.style.width = `${item.template.w * INV_CELL_PX - 2}px`;
+    tile.style.height = `${item.template.h * INV_CELL_PX - 2}px`;
+    tile.style.borderColor = item.template.color || '#d9a446';
+    tile.textContent = item.template.name;
+    invGridItemsEl.appendChild(tile);
+  }
+
+  // Floating server-held cursor item indicator
+  const cursorItem = invMirror.getCursorItem();
+  if (cursorItem && charSheetOpen) {
+    invCursorItemEl.textContent = cursorItem.template.name;
+    invCursorItemEl.classList.remove('hidden');
+  } else {
+    invCursorItemEl.classList.add('hidden');
+  }
+}
+
+invMirror.onChange(() => {
+  // Automatically apply authoritative equipped gear stats into CharacterSheet in O(1)!
+  characterSheet.syncEquipmentMap(invMirror.getEquippedTemplateMap());
+  if (charSheetOpen) renderInventoryUI();
+});
+
+buildInventoryGridUI();
 
 function toggleCharacterSheet(forceState = null) {
   if (!inGame || localPlayer.isDead()) return;
@@ -1309,6 +1440,13 @@ function enterRoom(code, hostRole) {
         syncedPeers.add(peerId);
         sendWorldSnapshot();
         pushAuthoritativeEnemies();
+        if (isSimulationAuthority()) {
+          net?.sendEvent({
+            kind: 'inv_sync',
+            targetId: peerId,
+            snap: invAuthority.serializePlayer(peerId),
+          });
+        }
       }
     },
     onSeedSync(seedNum) {

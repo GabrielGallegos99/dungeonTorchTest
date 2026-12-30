@@ -4,7 +4,7 @@ import {
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
 } from './sprites.js?v=4';
-import { classIdFromNetCode, getClassDef } from './classes.js?v=4';
+import { classIdFromNetCode, getClassDef } from './classes.js?v=5';
 import { createGrappleVisual } from './torch.js?v=4';
 
 function lerpAngle(current, target, alpha) {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Torchlight — Barebones Co-op Cave Prototype</title>
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
   <script type="importmap">
     {
       "imports": {
@@ -102,8 +102,9 @@
     </div>
   </div>
 
-  <!-- Dark Fantasy Character Sheet Overlay ([F] Toggle) -->
+  <!-- Dark Fantasy Character Sheet + Right-Side Diablo II / PoE Inventory ([F] Toggle) -->
   <div id="char-sheet-overlay" class="overlay overlay-charsheet hidden">
+    <!-- Left Portion: Dark Fantasy Archetype Portrait + Live Character Stats -->
     <div class="char-sheet-frame">
       <div class="char-portrait-col">
         <canvas id="char-portrait-canvas" width="96" height="120"></canvas>
@@ -134,7 +135,7 @@
 
         <div class="char-lower-row">
           <div class="char-sub-box">
-            <div class="char-section-title">LOADOUT &amp; GEAR</div>
+            <div class="char-section-title">LOADOUT</div>
             <div id="char-gear-list" class="char-list"></div>
           </div>
           <div class="char-sub-box">
@@ -144,6 +145,90 @@
         </div>
       </div>
     </div>
+
+    <!-- Far-Right Side: Page Flipper Tabs + Diablo II / PoE Style Equipment & Grid Inventory -->
+    <div class="inv-tome-wrap">
+      <div class="inv-page-tabs" role="tablist" aria-label="Inventory Pages">
+        <button id="tab-inv-inventory" class="inv-tab-btn active" type="button" role="tab" aria-selected="true">Inventory</button>
+        <button id="tab-inv-crafting" class="inv-tab-btn" type="button" role="tab" aria-selected="false">Crafting</button>
+      </div>
+
+      <div class="inv-panel-frame">
+        <!-- Page 1: Inventory (10 Equipment Slots above Dedicated 10x5 Spatial Grid) -->
+        <div id="inv-page-inventory" class="inv-page">
+          <div class="inv-panel-header">
+            <span class="inv-panel-title">INVENTORY</span>
+            <span id="inv-sync-badge" class="inv-sync-badge">Authoritative</span>
+          </div>
+
+          <!-- 10 Diablo II / PoE Equipment Slots Paperdoll -->
+          <div class="equip-paperdoll">
+            <button class="equip-slot slot-trinket1" data-equip-slot="trinket1" type="button">
+              <span class="equip-slot-label">Trinket</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-helmet" data-equip-slot="helmet" type="button">
+              <span class="equip-slot-label">Helmet</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-amulet" data-equip-slot="amulet" type="button">
+              <span class="equip-slot-label">Amulet</span>
+              <span class="equip-slot-item"></span>
+            </button>
+
+            <button class="equip-slot slot-gloves" data-equip-slot="gloves" type="button">
+              <span class="equip-slot-label">Gloves</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-chest" data-equip-slot="chest" type="button">
+              <span class="equip-slot-label">Chest</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-trinket2" data-equip-slot="trinket2" type="button">
+              <span class="equip-slot-label">Trinket</span>
+              <span class="equip-slot-item"></span>
+            </button>
+
+            <button class="equip-slot slot-ring1" data-equip-slot="ring1" type="button">
+              <span class="equip-slot-label">Ring</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-belt" data-equip-slot="belt" type="button">
+              <span class="equip-slot-label">Belt</span>
+              <span class="equip-slot-item"></span>
+            </button>
+            <button class="equip-slot slot-ring2" data-equip-slot="ring2" type="button">
+              <span class="equip-slot-label">Ring</span>
+              <span class="equip-slot-item"></span>
+            </button>
+
+            <button class="equip-slot slot-boots" data-equip-slot="boots" type="button">
+              <span class="equip-slot-label">Boots</span>
+              <span class="equip-slot-item"></span>
+            </button>
+          </div>
+
+          <div class="inv-divider"></div>
+
+          <!-- Dedicated 10x5 Diablo II / PoE Spatial Inventory Grid -->
+          <div class="inv-grid-wrap">
+            <div id="inv-grid" class="inv-grid"></div>
+            <div id="inv-grid-items" class="inv-grid-items"></div>
+          </div>
+        </div>
+
+        <!-- Page 2: Crafting (Reserved empty page for upcoming crafting mechanics) -->
+        <div id="inv-page-crafting" class="inv-page inv-page-crafting hidden">
+          <div class="inv-panel-header">
+            <span class="inv-panel-title">CRAFTING</span>
+          </div>
+          <div class="inv-crafting-empty"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating server-authoritative cursor item preview -->
+    <div id="inv-cursor-item" class="inv-cursor-item hidden"></div>
   </div>
 
   <!-- Death / Respawn Overlay -->
@@ -209,6 +294,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=4"></script>
+  <script type="module" src="./src/main.js?v=5"></script>
 </body>
 </html>

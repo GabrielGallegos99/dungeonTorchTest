@@ -206,12 +206,18 @@ export function createCharacterSheet(initialClassId = 'dwarf') {
 
   // Named stat modifiers (buffs, passives, skills): modId -> { stat, flat, mult }
   const modifiers = new Map();
-  // Equipment slots ready for future gear drops: slot -> { id, name, stats: { [stat]: { flat, mult } } }
+  // 10 RPG Equipment Slots (mirrors Diablo II / PoE paperdoll in inventory.js!)
   const equipment = {
-    weapon: null,
-    offhand: null,
-    armor: null,
-    relic: null,
+    helmet: null,
+    chest: null,
+    gloves: null,
+    belt: null,
+    boots: null,
+    ring1: null,
+    ring2: null,
+    amulet: null,
+    trinket1: null,
+    trinket2: null,
   };
   // Computed live effective stats object (read directly for zero-overhead hot loops!)
   const stats = {};
@@ -280,6 +286,14 @@ export function createCharacterSheet(initialClassId = 'dwarf') {
     return true;
   }
 
+  function syncEquipmentMap(equipMap) {
+    if (!equipMap) return;
+    for (const key of Object.keys(equipment)) {
+      equipment[key] = equipMap[key] || null;
+    }
+    recompute();
+  }
+
   const api = {
     stats, // Fast direct read in 60fps loops (e.g. sheet.stats.moveSpeed)
     getClassId: () => classDef.id,
@@ -294,6 +308,7 @@ export function createCharacterSheet(initialClassId = 'dwarf') {
     removeModifier,
     equipItem,
     unequipItem,
+    syncEquipmentMap,
     getEquipment: () => ({ ...equipment }),
     onChange(fn) {
       listeners.add(fn);
