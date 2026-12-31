@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import {
   getClassPlayerTexture,
+  attachSpriteOutline,
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
-} from './sprites.js?v=8';
-import { classIdFromNetCode, getClassDef } from './classes.js?v=8';
-import { createGrappleVisual } from './torch.js?v=8';
+} from './sprites.js?v=10';
+import { classIdFromNetCode, getClassDef } from './classes.js?v=10';
+import { createGrappleVisual } from './torch.js?v=10';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -36,6 +37,8 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   sprite.center.set(0.5, 0.05);
   sprite.scale.set(classDef.body.spriteW, classDef.body.spriteH, 1);
   root.add(sprite);
+  const outline = attachSpriteOutline(root, sprite);
+  let outlined = false;
 
   // Real 3D PointLights for remote player's held Torch, Fireball, or Healing Touch
   const torchBaseIntensity = 8.5;
@@ -50,7 +53,7 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   root.add(fireballLight);
 
   const healBaseIntensity = 2.4;
-  const healLight = new THREE.PointLight(0xffe073, healBaseIntensity, 5.5, 2.0);
+  const healLight = new THREE.PointLight(0x4ade80, healBaseIntensity, 5.5, 2.0);
   healLight.position.set(0, classDef.body.eyeHeight * 0.82, 0);
   healLight.visible = false;
   root.add(healLight);
@@ -71,6 +74,10 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
   let targetYaw = 0;
   let heldItem = 't';
   let isDead = false;
+  let remoteHp = classDef.baseStats.maxHealth;
+  let remoteMaxHp = classDef.baseStats.maxHealth;
+  let remoteRes = classDef.baseStats.maxResource || 100;
+  let remoteMaxRes = classDef.baseStats.maxResource || 100;
   let walkCycle = 0;
   let swingAnim = 0;
   let hasInitialState = false;
@@ -94,8 +101,19 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
 
   function applyNetworkState(state) {
     if (state.cls) {
+      const prevCls = currentClassId;
       applyClass(classIdFromNetCode(state.cls));
+      if (prevCls !== currentClassId) {
+        remoteMaxHp = classDef.baseStats.maxHealth;
+        remoteHp = remoteMaxHp;
+        remoteMaxRes = classDef.baseStats.maxResource || 100;
+        remoteRes = remoteMaxRes;
+      }
     }
+    if (typeof state.mhp === 'number' && state.mhp > 0) remoteMaxHp = state.mhp;
+    if (typeof state.hp === 'number') remoteHp = Math.max(0, Math.min(remoteMaxHp, state.hp));
+    if (typeof state.mres === 'number' && state.mres > 0) remoteMaxRes = state.mres;
+    if (typeof state.res === 'number') remoteRes = Math.max(0, Math.min(remoteMaxRes, state.res));
     targetPos.set(state.x, state.y ?? 0, state.z);
     if (typeof state.yaw === 'number') targetYaw = state.yaw;
     targetSpeed = state.spd || 0;
@@ -190,6 +208,7 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
 
     const swingDir = facing === 'left' ? 1 : -1;
     spriteMat.rotation = isDead ? 0 : swingDir * Math.sin(swingAnim * Math.PI) * 0.14;
+    outline.sync(outlined && !isDead);
 
     if (grappleVis) {
       if (remoteGrappleActive && !isDead) {
@@ -245,12 +264,17 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
         intensity: healLight.intensity,
         distance: 5.5,
         decay: 2.0,
-        r: 1.0,
-        g: 0.88,
-        b: 0.45,
+        r: 0.30,
+        g: 1.0,
+        b: 0.48,
       };
     }
     return null;
+  }
+
+  function setOutlined(flag) {
+    outlined = Boolean(flag);
+    outline.sync(outlined && !isDead && root.visible);
   }
 
   function getTargetInfo() {
@@ -262,10 +286,18 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
       radius: classDef.body.radius,
       height: classDef.body.height,
       dead: isDead,
+      classId: currentClassId,
+      name: classDef.name,
+      hp: remoteHp,
+      maxHp: remoteMaxHp,
+      res: remoteRes,
+      maxRes: remoteMaxRes,
+      resource: classDef.resource,
     };
   }
 
   function dispose() {
+    outline.dispose();
     spriteMat.dispose();
     grappleVis?.dispose();
   }
@@ -274,6 +306,7 @@ export function createRemotePlayer({ classId = 'wizard', scene = null } = {}) {
     root,
     applyNetworkState,
     setGrappleRemote,
+    setOutlined,
     triggerSwing,
     hide,
     update,

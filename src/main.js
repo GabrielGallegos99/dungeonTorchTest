@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { generateCave, hashString, MAT_DIRT, MAT_STONE, MAT_IRON, MAT_METAL_SHEET, MAT_COAL } from './dungeon.js?v=8';
-import { createLocalPlayer } from './player.js?v=8';
-import { createRemotePlayer } from './remotePlayer.js?v=8';
-import { createTorch, createFireball, createClosedChestSprite, createWorldFurnaceSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=8';
-import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait, getItemIconDataUrl } from './sprites.js?v=8';
-import { createEnemyManager } from './enemies.js?v=8';
+import { createLocalPlayer } from './player.js?v=10';
+import { createRemotePlayer } from './remotePlayer.js?v=10';
+import { createTorch, createFireball, createClosedChestSprite, createWorldFurnaceSprite, createWorldItemSprite, createGrappleVisual, createHealEffect, createHealCastEffect, createExplosionEffect, createHitChipsEffect } from './torch.js?v=10';
+import { createViewmodelOverlay, renderClassPortrait, renderDarkFantasyPortrait, renderSlimePortrait, getItemIconDataUrl } from './sprites.js?v=10';
+import { createEnemyManager } from './enemies.js?v=10';
 import { createRoomConnection, generateRoomCode, MAX_PLAYERS } from './network.js?v=8';
 import { createSoundEngine } from './audio.js?v=8';
-import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=8';
+import { CLASS_ORDER, CLASS_DEFS, ITEM_META, createCharacterSheet } from './classes.js?v=10';
 import { INV_COLS, INV_ROWS, HOTBAR_SLOTS, CHEST_COLS, CHEST_ROWS, EQUIP_SLOT_KEYS, getItemTemplate, getUnlockedRecipes, getRecipeById, createInventoryAuthority, createInventoryMirror } from './inventory.js?v=9';
 
 // --- DOM Elements ---
@@ -18,9 +18,21 @@ const damageFlash = document.getElementById('damage-flash');
 const healFlash = document.getElementById('heal-flash');
 const crosshair = document.getElementById('crosshair');
 const pickupPrompt = document.getElementById('pickup-prompt');
-const healthWrap = document.getElementById('health-wrap');
+const selfUnitFrame = document.getElementById('self-unit-frame');
+const selfPortraitCanvas = document.getElementById('self-portrait-canvas');
+const selfUnitName = document.getElementById('self-unit-name');
 const healthFill = document.getElementById('health-fill');
 const healthValue = document.getElementById('health-value');
+const resourceFill = document.getElementById('resource-fill');
+const resourceValue = document.getElementById('resource-value');
+const targetUnitFrame = document.getElementById('target-unit-frame');
+const targetPortraitCanvas = document.getElementById('target-portrait-canvas');
+const targetUnitName = document.getElementById('target-unit-name');
+const targetHpFill = document.getElementById('target-hp-fill');
+const targetHpValue = document.getElementById('target-hp-value');
+const targetResRow = document.getElementById('target-res-row');
+const targetResFill = document.getElementById('target-res-fill');
+const targetResValue = document.getElementById('target-res-value');
 const hotbar = document.getElementById('hotbar');
 const pickupToastStack = document.getElementById('pickup-toast-stack');
 const craftProgressWrap = document.getElementById('craft-progress-wrap');
@@ -249,7 +261,7 @@ const remotePlayers = new Map(); // peerId -> RemotePlayer instance
 const peerHostFlags = new Map(); // peerId -> boolean (true if room creator)
 const droppedTorches = new Map(); // id -> { id, pos, vel, torch, worldLight, asleep, spinAngle }
 const activeFireballs = new Map(); // id -> { id, ownerSelf, pos, vel, fb, worldLight, age }
-const worldChests = []; // Closed isometric chest billboard sprites spawned at POI floor coords
+const worldChests = []; // { id, visual } Closed isometric chest billboard sprites spawned at POI floor coords
 const worldFurnaces = new Map(); // fid -> { fid, pos, vel, flying, visual }
 const worldItems = new Map(); // wid -> { wid, templateId, stack, pos, vel, asleep, dropperId, dropGrace, visual }
 const pendingPickupClaims = new Map(); // wid -> timestamp ms (prevents spam claims)
@@ -258,6 +270,10 @@ const enemyManager = createEnemyManager(scene);
 const localGrappleVis = createGrappleVisual(scene);
 const activeEffects = [];
 let roomJoinedAt = 0;
+
+// --- Active RMB Entity Target State ({ type: 'player'|'slime', id } | null) ---
+let currentTarget = null;
+let lastTargetPortraitKey = '';
 
 // --- Active Player RPG Character Sheet & Server-Authoritative Inventory ---
 const characterSheet = createCharacterSheet('dwarf');
@@ -392,10 +408,12 @@ function clearWorldEntities() {
   activeFireballs.clear();
 
   for (const ch of worldChests) {
-    scene.remove(ch.group);
-    ch.dispose();
+    scene.remove(ch.visual.group);
+    ch.visual.dispose();
   }
   worldChests.length = 0;
+  currentTarget = null;
+  lastTargetPortraitKey = '';
 
   for (const wf of worldFurnaces.values()) {
     scene.remove(wf.visual.group);
@@ -782,10 +800,16 @@ function authorityProcessWorldPickup(claimerId, wid) {
 let damageFlashTimer = null;
 let healFlashTimer = null;
 
+function refreshSelfUnitFramePortrait() {
+  const def = characterSheet.getClassDef();
+  renderDarkFantasyPortrait(selfPortraitCanvas, def.id);
+  selfUnitName.textContent = def.shortName;
+}
+
 function updateHealthUI(hp, maxHp, delta, cause) {
   const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
   healthFill.style.width = `${pct}%`;
-  healthValue.textContent = String(hp);
+  healthValue.textContent = `${hp} / ${maxHp}`;
 
   // Continuous dynamic color ramp: green (100%) -> orange (50%) -> red (0%)
   const hue = pct >= 50
@@ -808,6 +832,72 @@ function updateHealthUI(hp, maxHp, delta, cause) {
     triggerHealFlash();
   }
   if (charSheetOpen) renderCharacterSheetUI();
+}
+
+function updateResourceUI(res, maxRes, resourceDef) {
+  const pct = Math.max(0, Math.min(100, (res / Math.max(1, maxRes)) * 100));
+  resourceFill.style.width = `${pct.toFixed(1)}%`;
+  resourceFill.style.backgroundColor = resourceDef?.color || '#3b82f6';
+  resourceValue.textContent = `${Math.round(res)} / ${Math.round(maxRes)}`;
+}
+
+function syncTargetVisualsAndUI() {
+  let targetInfo = null;
+  if (currentTarget && inGame && !localPlayer.isDead()) {
+    if (currentTarget.type === 'player') {
+      const info = remotePlayers.get(currentTarget.id)?.getTargetInfo();
+      if (info && !info.dead) targetInfo = { kind: 'player', info };
+      else currentTarget = null;
+    } else if (currentTarget.type === 'slime') {
+      const info = enemyManager.getSlimeInfo(currentTarget.id);
+      if (info && !info.dead) targetInfo = { kind: 'slime', info };
+      else currentTarget = null;
+    }
+  }
+
+  // Update crisp white outline on targeted living entity (player or slime)
+  for (const [pid, rp] of remotePlayers.entries()) {
+    rp.setOutlined(Boolean(currentTarget && currentTarget.type === 'player' && currentTarget.id === pid));
+  }
+  enemyManager.setTargetedSlime(currentTarget && currentTarget.type === 'slime' ? currentTarget.id : null);
+
+  if (!targetInfo) {
+    targetUnitFrame.classList.add('hidden');
+    return;
+  }
+
+  targetUnitFrame.classList.remove('hidden');
+  const { kind, info } = targetInfo;
+  const hpPct = Math.max(0, Math.min(100, (info.hp / Math.max(1, info.maxHp)) * 100));
+  const hue = hpPct >= 50 ? 32 + ((hpPct - 50) / 50) * 106 : 4 + (hpPct / 50) * 28;
+  targetHpFill.style.width = `${hpPct.toFixed(1)}%`;
+  targetHpFill.style.backgroundColor = `hsl(${Math.round(hue)}, 74%, 52%)`;
+  targetHpValue.textContent = `${Math.round(info.hp)} / ${Math.round(info.maxHp)}`;
+
+  if (kind === 'player') {
+    const pKey = `p_${info.classId}`;
+    if (lastTargetPortraitKey !== pKey) {
+      lastTargetPortraitKey = pKey;
+      renderDarkFantasyPortrait(targetPortraitCanvas, info.classId);
+    }
+    targetUnitName.textContent = info.name;
+    if (info.resource) {
+      targetResRow.classList.remove('hidden');
+      const rPct = Math.max(0, Math.min(100, (info.res / Math.max(1, info.maxRes)) * 100));
+      targetResFill.style.width = `${rPct.toFixed(1)}%`;
+      targetResFill.style.backgroundColor = info.resource.color || '#3b82f6';
+      targetResValue.textContent = `${Math.round(info.res)} / ${Math.round(info.maxRes)}`;
+    } else {
+      targetResRow.classList.add('hidden');
+    }
+  } else {
+    if (lastTargetPortraitKey !== 'slime') {
+      lastTargetPortraitKey = 'slime';
+      renderSlimePortrait(targetPortraitCanvas);
+    }
+    targetUnitName.textContent = info.name;
+    targetResRow.classList.add('hidden');
+  }
 }
 
 /**
@@ -878,6 +968,15 @@ function triggerLocalExplosion(blastId, x, y, z, radius) {
   sound.playFireballExplosion(dist);
   applyExplosionToLocalPlayer(x, y, z);
 
+  // Fireballs damage & knock back slimes (Authority-validated, synced to all clients!)
+  if (isSimulationAuthority()) {
+    const deaths = enemyManager.applyFireballExplosion(x, y, z, FIREBALL_PLAYER_RADIUS);
+    pushAuthoritativeEnemies();
+    for (const d of deaths) {
+      net?.sendEvent({ kind: 'slime_die', sid: d.id, x: round3(d.x), y: round3(d.y), z: round3(d.z) });
+    }
+  }
+
   for (const t of droppedTorches.values()) {
     if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
       t.asleep = false;
@@ -914,6 +1013,15 @@ function applyRemoteExplosion(blastId, x, y, z, radius, deltas) {
   );
   sound.playFireballExplosion(dist);
   applyExplosionToLocalPlayer(x, y, z);
+
+  // If a guest cast the fireball, the Host Authority applies damage & knockback to slimes!
+  if (isSimulationAuthority()) {
+    const deaths = enemyManager.applyFireballExplosion(x, y, z, FIREBALL_PLAYER_RADIUS);
+    pushAuthoritativeEnemies();
+    for (const d of deaths) {
+      net?.sendEvent({ kind: 'slime_die', sid: d.id, x: round3(d.x), y: round3(d.y), z: round3(d.z) });
+    }
+  }
 
   for (const t of droppedTorches.values()) {
     if (Math.hypot(t.pos.x - x, t.pos.y - y, t.pos.z - z) < radius + 1.5) {
@@ -1005,16 +1113,26 @@ function applyRemoteMine(opId, deltas, primaryMat, broke, hx, hy, hz) {
 }
 
 function findNearestDroppedTorch() {
+  const { origin, dir } = localPlayer.getAimRay();
   let best = null;
-  let bestDist = TORCH_PICKUP_RANGE;
-  const px = localPlayer.position.x;
-  const py = localPlayer.position.y + 0.9;
-  const pz = localPlayer.position.z;
+  let bestScore = Infinity;
 
   for (const t of droppedTorches.values()) {
-    const dist = Math.hypot(t.pos.x - px, t.pos.y - py, t.pos.z - pz);
-    if (dist < bestDist) {
-      bestDist = dist;
+    const cx = t.pos.x;
+    const cy = t.pos.y + 0.22;
+    const cz = t.pos.z;
+    const dx = cx - origin.x;
+    const dy = cy - origin.y;
+    const dz = cz - origin.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > TORCH_PICKUP_RANGE) continue;
+
+    // Require looking roughly toward the torch within interaction range (or standing right beside it)
+    const dot = (dx * dir.x + dy * dir.y + dz * dir.z) / Math.max(0.001, dist);
+    if (dot < 0.72 && dist > 1.25) continue;
+    const score = dist * (1.28 - Math.max(0, dot));
+    if (score < bestScore) {
+      bestScore = score;
       best = t;
     }
   }
@@ -1166,6 +1284,7 @@ function updateHotbarUI(state = null) {
 const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
   onInventoryChange: updateHotbarUI,
   onHealthChange: updateHealthUI,
+  onResourceChange: updateResourceUI,
   onFootstep(mat) {
     sound.playFootstep(mat);
   },
@@ -1269,14 +1388,26 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
     viewmodelOverlay.triggerHealCast();
     sound.playHeal(0);
     const range = characterSheet.stats.healRange;
-    const ally = raycastAllyPlayer(origin, dir, range);
-    const castLen = ally ? Math.min(range, ally.dist) : Math.min(3.8, range * 0.65);
+    const amt = Math.round(characterSheet.stats.healAmount);
 
-    // ALWAYS emit golden holy cast particles along the Healing Touch ray!
+    // Resolve heal target: 1) aimed living ally, 2) RMB-targeted living ally in range, 3) self-heal!
+    let ally = raycastAllyPlayer(origin, dir, range);
+    if (!ally && currentTarget && currentTarget.type === 'player') {
+      const tInfo = remotePlayers.get(currentTarget.id)?.getTargetInfo();
+      if (tInfo && !tInfo.dead) {
+        const d = Math.hypot(tInfo.x - origin.x, (tInfo.y + tInfo.height * 0.5) - origin.y, tInfo.z - origin.z);
+        if (d <= range + 2.5) {
+          ally = { peerId: currentTarget.id, info: tInfo, dist: d };
+        }
+      }
+    }
+
+    const castLen = ally ? Math.min(range, ally.dist) : Math.min(4.0, range * 0.65);
+
+    // ALWAYS emit vibrant GREEN healing particles forward from the Paladin's hands!
     activeEffects.push(createHealCastEffect(scene, origin, dir, castLen));
 
     if (ally) {
-      const amt = Math.round(characterSheet.stats.healAmount);
       activeEffects.push(createHealEffect(scene, ally.info.x, ally.info.y, ally.info.z));
       net?.sendEvent({
         kind: 'heal_player',
@@ -1290,13 +1421,34 @@ const localPlayer = createLocalPlayer(camera, canvas, characterSheet, {
         z: round3(ally.info.z),
       });
     } else {
+      // Self-heal when no ally is aimed at or targeted + swirling green healing sparkles around self!
+      localPlayer.heal(amt);
+      triggerHealFlash();
+      activeEffects.push(createHealEffect(scene, localPlayer.position.x, localPlayer.position.y, localPlayer.position.z));
       net?.sendEvent({
-        kind: 'heal_cast',
+        kind: 'heal_self',
         ox: round3(origin.x), oy: round3(origin.y), oz: round3(origin.z),
         dx: round3(dir.x), dy: round3(dir.y), dz: round3(dir.z),
         len: round3(castLen),
+        x: round3(localPlayer.position.x),
+        y: round3(localPlayer.position.y),
+        z: round3(localPlayer.position.z),
       });
     }
+  },
+  onRightClickTarget(origin, dir) {
+    if (activeCraft) return;
+    const hitPlayer = raycastAllyPlayer(origin, dir, 28);
+    const hitSlime = enemyManager.raycastSlime(origin, dir, 28);
+
+    if (hitPlayer && (!hitSlime || hitPlayer.dist <= hitSlime.dist)) {
+      currentTarget = { type: 'player', id: hitPlayer.peerId };
+    } else if (hitSlime) {
+      currentTarget = { type: 'slime', id: hitSlime.id };
+    } else {
+      currentTarget = null;
+    }
+    syncTargetVisualsAndUI();
   },
   onGrappleShoot() {
     sound.playGrappleShoot(0);
@@ -1380,7 +1532,7 @@ function buildCave(seedNum) {
     for (const c of activeCave.chests) {
       const chestSprite = createClosedChestSprite(c.pos);
       scene.add(chestSprite.group);
-      worldChests.push(chestSprite);
+      worldChests.push({ id: c.id, visual: chestSprite });
     }
   }
 
@@ -1403,6 +1555,7 @@ function buildCave(seedNum) {
   originalSpawn = { pos: sp.pos.clone(), yaw: sp.yaw };
   localPlayer.spawnAt(sp.pos, sp.yaw);
   localPlayer.resetInventory();
+  refreshSelfUnitFramePortrait();
 
   hudSeedText.textContent = `Cave #${caveSeedNum}`;
   updateOverlays();
@@ -1573,17 +1726,24 @@ function handleGameEvent(evt, senderId) {
     applyRemoteMine(evt.mid || evt.eid, evt.d, evt.m, Boolean(evt.b), evt.hx, evt.hy, evt.hz);
   } else if (evt.kind === 'pick_swing') {
     remotePlayers.get(senderId)?.triggerSwing();
-  } else if (evt.kind === 'heal_cast') {
+  } else if (evt.kind === 'heal_cast' || evt.kind === 'heal_self') {
     remotePlayers.get(senderId)?.triggerSwing();
     if (evt.ox !== undefined && evt.dx !== undefined) {
       activeEffects.push(createHealCastEffect(
         scene,
         new THREE.Vector3(evt.ox, evt.oy, evt.oz),
         new THREE.Vector3(evt.dx, evt.dy, evt.dz),
-        evt.len || 3.4
+        evt.len || 3.6
       ));
       const d = Math.hypot(localPlayer.position.x - evt.ox, localPlayer.position.y - evt.oy, localPlayer.position.z - evt.oz);
       sound.playHeal(d);
+    }
+    if (evt.kind === 'heal_self' && evt.x !== undefined) {
+      activeEffects.push(createHealEffect(scene, evt.x, evt.y, evt.z));
+    }
+  } else if (evt.kind === 'slime_die') {
+    if (!isSimulationAuthority() && evt.x !== undefined) {
+      enemyManager.spawnSlimeCorpse(evt.x, evt.y, evt.z);
     }
   } else if (evt.kind === 'heal_player') {
     remotePlayers.get(senderId)?.triggerSwing();
@@ -1716,13 +1876,14 @@ function renderCharacterSheetUI() {
   charHpText.textContent = `${hp} / ${maxHp}`;
 
   const sizeLabel = body.scale < 0.75 ? 'Half' : body.scale > 1.05 ? 'Tall' : 'Standard';
+  const resDef = def.resource || { label: 'Mana' };
   const coreRows = [
     ['Max Health', `${maxHp}`],
+    [resDef.label, `${Math.round(localPlayer.getResource())} / ${localPlayer.getMaxResource()} (+${stats.resourceRegen}/s)`],
     ['Move Speed', `${stats.moveSpeed.toFixed(2)} m/s`],
     ['Jump Power', `${stats.jumpVelocity.toFixed(2)} m/s`],
     ['Air Control', `${stats.airAccel.toFixed(1)}`],
     ['Stature', `${sizeLabel} (${body.height.toFixed(2)}m)`],
-    ['Width', `${(body.radius * 2).toFixed(2)}m`],
   ];
   charCoreStats.innerHTML = coreRows
     .map(([lbl, val]) => `<div class="char-stat-item"><span class="char-stat-label">${lbl}</span><span class="char-stat-val">${val}</span></div>`)
@@ -2247,6 +2408,7 @@ function toggleCharacterSheet(forceState = null, { viaEscape = false } = {}) {
 }
 
 characterSheet.onChange(() => {
+  refreshSelfUnitFramePortrait();
   if (charSheetOpen) renderCharacterSheetUI();
 });
 
@@ -2265,7 +2427,8 @@ function updateOverlays() {
     deathOverlay.classList.add('hidden');
     hud.classList.add('hidden');
     hotbar.classList.add('hidden');
-    healthWrap.classList.add('hidden');
+    selfUnitFrame.classList.add('hidden');
+    targetUnitFrame.classList.add('hidden');
     crosshair.classList.add('hidden');
     pickupPrompt.classList.add('hidden');
     return;
@@ -2275,11 +2438,12 @@ function updateOverlays() {
   classOverlay.classList.add('hidden');
   hud.classList.remove('hidden');
   hotbar.classList.remove('hidden');
-  healthWrap.classList.remove('hidden');
+  selfUnitFrame.classList.remove('hidden');
 
   if (localPlayer.isDead()) {
     charSheetOpen = false;
     charSheetOverlay.classList.add('hidden');
+    targetUnitFrame.classList.add('hidden');
     deathOverlay.classList.remove('hidden');
     pauseOverlay.classList.add('hidden');
     crosshair.classList.add('hidden');
@@ -2904,13 +3068,29 @@ function animate() {
       }
     }
 
-    if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findInteractableFurnace()) {
+    // Resolve in-range interactable object (Furnace > Chest > Torch) and apply crisp white outline!
+    const canInteractNow = localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace();
+    const aimedFurnace = canInteractNow ? findInteractableFurnace() : null;
+    const aimedChest = (canInteractNow && !aimedFurnace) ? findInteractableChest() : null;
+    const aimedTorch = (canInteractNow && !aimedFurnace && !aimedChest) ? findNearestDroppedTorch() : null;
+
+    for (const wf of worldFurnaces.values()) {
+      wf.visual.setOutlined(Boolean(aimedFurnace && aimedFurnace.fid === wf.fid));
+    }
+    for (const ch of worldChests) {
+      ch.visual.setOutlined(Boolean(aimedChest && aimedChest.id === ch.id));
+    }
+    for (const t of droppedTorches.values()) {
+      t.torch.setOutlined(Boolean(aimedTorch && aimedTorch.id === t.id));
+    }
+
+    if (aimedFurnace) {
       pickupPrompt.textContent = '[E] Open Furnace';
       pickupPrompt.classList.remove('hidden');
-    } else if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findInteractableChest()) {
+    } else if (aimedChest) {
       pickupPrompt.textContent = '[E] Open Chest';
       pickupPrompt.classList.remove('hidden');
-    } else if (localPlayer.isLocked() && !activeCraft && !localPlayer.isCarryingFurnace() && findNearestDroppedTorch()) {
+    } else if (aimedTorch) {
       pickupPrompt.textContent = '[E] Pick up Torch';
       pickupPrompt.classList.remove('hidden');
     } else if (localPlayer.isLocked() && localPlayer.isCarryingFurnace()) {
@@ -2922,6 +3102,9 @@ function animate() {
     } else {
       pickupPrompt.classList.add('hidden');
     }
+
+    // Keep RMB-targeted entity outline & mirrored bottom-right Target Unit Frame synced live!
+    syncTargetVisualsAndUI();
 
     // Gather active 3D dynamic lights to shade non-emissive 2D sprites (Chests, Partners, Pickaxe HUD)
     const activeLights = [];
@@ -3013,7 +3196,7 @@ function animate() {
     }
 
     for (const ch of worldChests) {
-      ch.updateLighting(activeLights);
+      ch.visual.updateLighting(activeLights);
     }
 
     // Step tossed & placed Isometric World Furnaces (places itself on the voxel it lands on like a Torch!)

@@ -29,6 +29,7 @@ export const CLASS_DEFS = {
     tagline: 'Compact subterranean delver able to squeeze into narrow nooks and carve rock.',
     accentColor: '#d9843b',
     cloakColor: 0x8a4b2a,
+    resource: { type: 'stamina', label: 'Stamina', color: '#e5b53a' },
     loadout: ['torch', 'pickaxe'],
     body: {
       scale: 0.5,
@@ -41,6 +42,10 @@ export const CLASS_DEFS = {
     },
     baseStats: {
       maxHealth: 115,
+      maxResource: 100,
+      resourceRegen: 10,
+      fireballManaCost: 20,
+      healManaCost: 15,
       moveSpeed: 4.15,
       jumpVelocity: 6.15,
       airAccel: 12.3,
@@ -69,6 +74,7 @@ export const CLASS_DEFS = {
     tagline: 'Arcane pyromancer wielding explosive fireballs to reshape caverns and rocket-jump.',
     accentColor: '#7b68ee',
     cloakColor: 0x3b3578,
+    resource: { type: 'mana', label: 'Mana', color: '#3b82f6' },
     loadout: ['torch', 'fireball'],
     body: {
       scale: 1.0,
@@ -81,6 +87,10 @@ export const CLASS_DEFS = {
     },
     baseStats: {
       maxHealth: 90,
+      maxResource: 100,
+      resourceRegen: 1,
+      fireballManaCost: 20,
+      healManaCost: 15,
       moveSpeed: 4.2,
       jumpVelocity: 6.25,
       airAccel: 12.5,
@@ -109,6 +119,7 @@ export const CLASS_DEFS = {
     tagline: 'Towering radiant protector who mends wounded allies with a close-range Healing Touch.',
     accentColor: '#f0c75e',
     cloakColor: 0xc2c8d4,
+    resource: { type: 'mana', label: 'Mana', color: '#3b82f6' },
     loadout: ['torch', 'heal'],
     body: {
       scale: 1.18,
@@ -121,6 +132,10 @@ export const CLASS_DEFS = {
     },
     baseStats: {
       maxHealth: 135,
+      maxResource: 100,
+      resourceRegen: 1,
+      fireballManaCost: 20,
+      healManaCost: 15,
       moveSpeed: 4.05,
       jumpVelocity: 6.15,
       airAccel: 11.8,
@@ -149,6 +164,7 @@ export const CLASS_DEFS = {
     tagline: 'Agile scout equipped with a momentum-preserving grappling hook for cavern swinging.',
     accentColor: '#52b86a',
     cloakColor: 0x2f5e3e,
+    resource: { type: 'stamina', label: 'Stamina', color: '#e5b53a' },
     loadout: ['torch', 'grapple'],
     body: {
       scale: 1.0,
@@ -161,6 +177,10 @@ export const CLASS_DEFS = {
     },
     baseStats: {
       maxHealth: 100,
+      maxResource: 100,
+      resourceRegen: 10,
+      fireballManaCost: 20,
+      healManaCost: 15,
       moveSpeed: 4.4,
       jumpVelocity: 6.35,
       airAccel: 13.2,

@@ -9,8 +9,9 @@ import {
   getItemSpriteTexture,
   getExplosionSpriteTextures,
   getChipSpriteTexture,
+  attachSpriteOutline,
   applyDynamicSpriteLighting,
-} from './sprites.js?v=8';
+} from './sprites.js?v=10';
 
 /**
  * 2D DOOM-style billboarding World Torch sprite with animated flame & warm flickering PointLight.
@@ -31,6 +32,8 @@ export function createTorch({ isLocal = false, isWorld = true } = {}) {
   sprite.scale.set(0.46, 0.78, 1);
   sprite.position.y = 0.14;
   group.add(sprite);
+  const outline = attachSpriteOutline(group, sprite);
+  let outlined = false;
 
   // Long-reaching warm torchlight with slow, gradual taper-off (distance 46m, gentle decay 1.05)
   const baseIntensity = isLocal ? 9.5 : (isWorld ? 9.0 : 8.5);
@@ -42,6 +45,11 @@ export function createTorch({ isLocal = false, isWorld = true } = {}) {
 
   function setSpinAngle(rad) {
     mat.rotation = rad;
+  }
+
+  function setOutlined(flag) {
+    outlined = Boolean(flag);
+    outline.sync(outlined);
   }
 
   function update(elapsed) {
@@ -61,13 +69,15 @@ export function createTorch({ isLocal = false, isWorld = true } = {}) {
 
     const pulse = 1 + flicker * 0.25;
     sprite.scale.set(0.46 * pulse, 0.78 * pulse, 1);
+    outline.sync(outlined);
   }
 
   function dispose() {
+    outline.dispose();
     mat.dispose();
   }
 
-  return { group, light, sprite, setSpinAngle, update, dispose };
+  return { group, light, sprite, setSpinAngle, setOutlined, update, dispose };
 }
 
 /**
@@ -135,19 +145,28 @@ export function createClosedChestSprite(pos) {
   sprite.center.set(0.5, 0.08);
   sprite.scale.set(1.18, 1.18, 1);
   group.add(sprite);
+  const outline = attachSpriteOutline(group, sprite);
+  let outlined = false;
 
   const lightProbe = new THREE.Vector3();
+
+  function setOutlined(flag) {
+    outlined = Boolean(flag);
+    outline.sync(outlined);
+  }
 
   function updateLighting(lightSources) {
     lightProbe.set(group.position.x, group.position.y + 0.55, group.position.z);
     applyDynamicSpriteLighting(mat, lightProbe, lightSources);
+    outline.sync(outlined);
   }
 
   function dispose() {
+    outline.dispose();
     mat.dispose();
   }
 
-  return { group, sprite, updateLighting, dispose };
+  return { group, sprite, setOutlined, updateLighting, dispose };
 }
 
 /**
@@ -172,6 +191,8 @@ export function createWorldFurnaceSprite(pos) {
   // 50% larger than chest (1.18 * 1.5 = 1.77)
   sprite.scale.set(1.77, 1.77, 1);
   group.add(sprite);
+  const outline = attachSpriteOutline(group, sprite);
+  let outlined = false;
 
   // Fireball-equivalent warm orange glow!
   const baseIntensity = 14;
@@ -181,6 +202,11 @@ export function createWorldFurnaceSprite(pos) {
 
   const offset = Math.random() * 50;
   const lightProbe = new THREE.Vector3();
+
+  function setOutlined(flag) {
+    outlined = Boolean(flag);
+    outline.sync(outlined);
+  }
 
   function update(elapsed, lightSources) {
     const t = elapsed + offset;
@@ -201,13 +227,15 @@ export function createWorldFurnaceSprite(pos) {
       mat.color.g = Math.min(1.12, Math.max(0.68, mat.color.g));
       mat.color.b = Math.min(1.08, Math.max(0.62, mat.color.b));
     }
+    outline.sync(outlined);
   }
 
   function dispose() {
+    outline.dispose();
     mat.dispose();
   }
 
-  return { group, light, sprite, update, dispose };
+  return { group, light, sprite, setOutlined, update, dispose };
 }
 
 /**
@@ -519,38 +547,38 @@ export function createGrappleVisual(scene) {
 }
 
 /**
- * Forward stream of 2D golden holy-cross healing particles cast from the Paladin's hands.
- * Always spawns whenever Healing Touch is used so both caster & allies see the holy cast!
+ * Forward stream of vibrant 2D GREEN healing particles cast from the Paladin's hands.
+ * Always spawns whenever Healing Touch is used so both caster & allies see the green particles!
  */
-export function createHealCastEffect(scene, origin, dir, length = 3.8) {
+export function createHealCastEffect(scene, origin, dir, length = 4.0) {
   const group = new THREE.Group();
   scene.add(group);
 
-  const glow = new THREE.PointLight(0xffe47a, 12, 9, 1.6);
+  const glow = new THREE.PointLight(0x4ade80, 14, 10, 1.5);
   glow.position.copy(origin).addScaledVector(dir, 1.0);
   group.add(glow);
 
   const tex = getHealSparkTexture();
   const particles = [];
-  const count = 16;
+  const count = 22;
 
   for (let i = 0; i < count; i++) {
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
-      alphaTest: 0.1,
-      fog: true,
+      alphaTest: 0.08,
+      fog: false,
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
-    const t = 0.35 + (i / count) * Math.max(1.2, length - 0.35);
-    const spread = 0.16 + (i / count) * 0.34;
+    const t = 0.55 + (i / count) * Math.max(1.4, length - 0.55);
+    const spread = 0.18 + (i / count) * 0.40;
     sprite.position.set(
       origin.x + dir.x * t + (Math.random() - 0.5) * spread,
-      origin.y + dir.y * t + (Math.random() - 0.5) * spread - 0.08,
+      origin.y + dir.y * t + (Math.random() - 0.5) * spread - 0.10,
       origin.z + dir.z * t + (Math.random() - 0.5) * spread
     );
-    const scale = 0.18 + Math.random() * 0.18;
+    const scale = 0.22 + Math.random() * 0.20;
     sprite.scale.set(scale, scale, 1);
     group.add(sprite);
 
@@ -558,11 +586,11 @@ export function createHealCastEffect(scene, origin, dir, length = 3.8) {
       sprite,
       mat,
       vel: new THREE.Vector3(
-        dir.x * (2.2 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.7,
-        dir.y * (1.8 + Math.random() * 1.4) + 0.65 + Math.random() * 0.6,
-        dir.z * (2.2 + Math.random() * 2.0) + (Math.random() - 0.5) * 0.7
+        dir.x * (2.4 + Math.random() * 2.2) + (Math.random() - 0.5) * 0.8,
+        dir.y * (1.8 + Math.random() * 1.4) + 0.75 + Math.random() * 0.7,
+        dir.z * (2.4 + Math.random() * 2.2) + (Math.random() - 0.5) * 0.8
       ),
-      life: 0.42 + Math.random() * 0.28,
+      life: 0.48 + Math.random() * 0.34,
       baseScale: scale,
     });
   }
@@ -570,7 +598,7 @@ export function createHealCastEffect(scene, origin, dir, length = 3.8) {
   let age = 0;
   function update(dt) {
     age += dt;
-    glow.intensity = 12 * Math.max(0, 1 - age / 0.38);
+    glow.intensity = 14 * Math.max(0, 1 - age / 0.42);
 
     for (const p of particles) {
       if (age >= p.life) {
@@ -578,12 +606,12 @@ export function createHealCastEffect(scene, origin, dir, length = 3.8) {
         continue;
       }
       p.sprite.position.addScaledVector(p.vel, dt);
-      p.vel.multiplyScalar(Math.exp(-3.2 * dt));
+      p.vel.multiplyScalar(Math.exp(-2.8 * dt));
       const s = p.baseScale * Math.max(0.06, 1 - age / p.life);
       p.sprite.scale.set(s, s, 1);
     }
 
-    if (age >= 0.75) {
+    if (age >= 0.86) {
       scene.remove(group);
       for (const p of particles) p.mat.dispose();
       return false;
@@ -595,44 +623,44 @@ export function createHealCastEffect(scene, origin, dir, length = 3.8) {
 }
 
 /**
- * Warm golden 2D pixel sparkle burst + brief holy glow swirling around a healed player.
+ * Vibrant emerald GREEN 2D pixel healing sparkle burst + glow swirling around a healed player.
  */
 export function createHealEffect(scene, x, y, z) {
   const group = new THREE.Group();
   scene.add(group);
 
-  const glow = new THREE.PointLight(0xffe073, 18, 12, 1.5);
+  const glow = new THREE.PointLight(0x4ade80, 18, 12, 1.5);
   glow.position.set(x, y + 0.9, z);
   group.add(glow);
 
   const tex = getHealSparkTexture();
   const particles = [];
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 22; i++) {
     const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
-      alphaTest: 0.1,
-      fog: true,
+      alphaTest: 0.08,
+      fog: false,
       depthWrite: false,
     });
     const sprite = new THREE.Sprite(mat);
-    const ang = (i / 18) * Math.PI * 2 + Math.random() * 0.35;
-    const rad = 0.28 + Math.random() * 0.52;
+    const ang = (i / 22) * Math.PI * 2 + Math.random() * 0.35;
+    const rad = 0.30 + Math.random() * 0.56;
     sprite.position.set(
       x + Math.cos(ang) * rad,
-      y + 0.15 + Math.random() * 1.2,
+      y + 0.15 + Math.random() * 1.35,
       z + Math.sin(ang) * rad
     );
-    const scale = 0.22 + Math.random() * 0.18;
+    const scale = 0.24 + Math.random() * 0.20;
     sprite.scale.set(scale, scale, 1);
     group.add(sprite);
     particles.push({
       sprite,
       mat,
-      vy: 1.2 + Math.random() * 1.3,
+      vy: 1.25 + Math.random() * 1.4,
       swirl: ang,
       rad,
-      life: 0.72 + Math.random() * 0.38,
+      life: 0.78 + Math.random() * 0.42,
       baseScale: scale,
     });
   }
@@ -640,7 +668,7 @@ export function createHealEffect(scene, x, y, z) {
   let age = 0;
   function update(dt) {
     age += dt;
-    glow.intensity = 18 * Math.max(0, 1 - age / 0.62);
+    glow.intensity = 18 * Math.max(0, 1 - age / 0.65);
 
     for (const p of particles) {
       if (age >= p.life) {
@@ -655,7 +683,7 @@ export function createHealEffect(scene, x, y, z) {
       p.sprite.scale.set(s, s, 1);
     }
 
-    if (age >= 1.15) {
+    if (age >= 1.25) {
       scene.remove(group);
       for (const p of particles) p.mat.dispose();
       return false;

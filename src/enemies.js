@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import {
   getGreenSlimeTextures,
+  getSlimeCorpseTexture,
   getSlimeSpawnerTextures,
+  attachSpriteOutline,
   applyDynamicSpriteLighting,
   computeSpriteFacing4,
-} from './sprites.js?v=8';
+} from './sprites.js?v=10';
 
 function lerpAngle(current, target, alpha) {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -20,10 +22,12 @@ export const SLIME_STATE_JUMP = 2;
 // 3D Collision shape strictly matched to the 2D Green Slime sprite dimensions (~0.90m x 0.78m)
 export const SLIME_RADIUS = 0.34;
 export const SLIME_HEIGHT = 0.58;
+export const SLIME_MAX_HP = 15;
 
 const SPAWN_INTERVAL = 10.0; // Spawns a green slime every 10 seconds
 const INITIAL_SPAWN_DELAY = 2.0; // First slime pops out 2s after cave loads
 const MAX_SLIMES = 10;
+const CORPSE_FADE_DURATION = 4.5; // Seconds for green mush corpse to fade to 0 opacity & delete itself
 
 const SLIME_GRAVITY = 14.8;
 const CRAWL_BASE_SPEED = 1.65;
@@ -43,9 +47,12 @@ const _lightProbe = new THREE.Vector3();
  */
 export function createEnemyManager(scene) {
   const slimeTextures = getGreenSlimeTextures();
+  const slimeCorpseTex = getSlimeCorpseTexture();
   const spawnerTextures = getSlimeSpawnerTextures();
 
   const slimes = new Map(); // idNum -> slime instance
+  const corpses = []; // { sprite, mat, pos, opacity } dissolving green slime mush puddles
+  let targetedSlimeId = null;
   let nextSlimeId = 1;
   let syncSeq = 0;
   let lastAppliedHostId = null;
@@ -58,12 +65,64 @@ export function createEnemyManager(scene) {
   let spawnerLight = null;
   let spawnTimer = INITIAL_SPAWN_DELAY;
 
+  function drawFloatingHpBar(canvas, hp, maxHp) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#0e0c12';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#2b2429';
+    ctx.fillRect(1, 1, w - 2, h - 2);
+    const pct = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+    const fillW = Math.round((w - 2) * pct);
+    if (fillW > 0) {
+      const hue = pct >= 0.5 ? 32 + ((pct - 0.5) / 0.5) * 95 : 4 + (pct / 0.5) * 28;
+      ctx.fillStyle = `hsl(${Math.round(hue)}, 78%, 50%)`;
+      ctx.fillRect(1, 1, fillW, h - 2);
+    }
+  }
+
+  function disposeSlime(s) {
+    s.outline.dispose();
+    scene.remove(s.root);
+    s.mat.dispose();
+    s.hpBarMat.dispose();
+    s.hpBarTex.dispose();
+  }
+
+  function spawnSlimeCorpse(x, y, z) {
+    const mat = new THREE.SpriteMaterial({
+      map: slimeCorpseTex,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+      fog: true,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.center.set(0.5, 0.08);
+    sprite.scale.set(1.02, 0.72, 1);
+    sprite.position.set(x, y, z);
+    scene.add(sprite);
+    corpses.push({
+      sprite,
+      mat,
+      pos: new THREE.Vector3(x, y, z),
+      opacity: 1.0,
+    });
+  }
+
   function clear() {
     for (const s of slimes.values()) {
-      scene.remove(s.sprite);
-      s.mat.dispose();
+      disposeSlime(s);
     }
     slimes.clear();
+    for (const c of corpses) {
+      scene.remove(c.sprite);
+      c.mat.dispose();
+    }
+    corpses.length = 0;
+    targetedSlimeId = null;
     nextSlimeId = 1;
     syncSeq = 0;
     lastAppliedHostId = null;
@@ -110,7 +169,11 @@ export function createEnemyManager(scene) {
     spawnTimer = INITIAL_SPAWN_DELAY;
   }
 
-  function createSlimeEntity(id, x, y, z) {
+  function createSlimeEntity(id, x, y, z, initialHp = SLIME_MAX_HP) {
+    const root = new THREE.Group();
+    root.position.set(x, y, z);
+    scene.add(root);
+
     const mat = new THREE.SpriteMaterial({
       map: slimeTextures.front.crawl[0],
       transparent: true,
@@ -121,18 +184,51 @@ export function createEnemyManager(scene) {
     // Anchor bottom flush on the ground; sprite scale matches 3D collider (r=0.34, h=0.58)
     sprite.center.set(0.5, 0.06);
     sprite.scale.set(0.92, 0.84, 1);
-    sprite.position.set(x, y, z);
-    scene.add(sprite);
+    root.add(sprite);
+
+    const outline = attachSpriteOutline(root, sprite);
+
+    // Compact floating HP bar right above the slime (HIDDEN until damaged!)
+    const hpBarCanvas = document.createElement('canvas');
+    hpBarCanvas.width = 32;
+    hpBarCanvas.height = 6;
+    drawFloatingHpBar(hpBarCanvas, initialHp, SLIME_MAX_HP);
+    const hpBarTex = new THREE.CanvasTexture(hpBarCanvas);
+    hpBarTex.colorSpace = THREE.SRGBColorSpace;
+    hpBarTex.magFilter = THREE.NearestFilter;
+    hpBarTex.minFilter = THREE.NearestFilter;
+    hpBarTex.generateMipmaps = false;
+    const hpBarMat = new THREE.SpriteMaterial({
+      map: hpBarTex,
+      transparent: true,
+      fog: false,
+      depthWrite: false,
+    });
+    const hpBarSprite = new THREE.Sprite(hpBarMat);
+    hpBarSprite.position.set(0, 0.96, 0);
+    hpBarSprite.scale.set(0.68, 0.13, 1);
+    hpBarSprite.renderOrder = 4;
+    hpBarSprite.visible = initialHp < SLIME_MAX_HP && initialHp > 0;
+    root.add(hpBarSprite);
 
     const entity = {
       id,
+      root,
       pos: new THREE.Vector3(x, y, z),
       targetPos: new THREE.Vector3(x, y, z),
       vel: new THREE.Vector3(0, 0, 0),
       yaw: 0,
       targetYaw: 0,
+      hp: initialHp,
+      maxHp: SLIME_MAX_HP,
+      lastDrawnHp: initialHp,
       sprite,
       mat,
+      outline,
+      hpBarCanvas,
+      hpBarTex,
+      hpBarMat,
+      hpBarSprite,
       radius: SLIME_RADIUS,
       height: SLIME_HEIGHT,
       grounded: true,
@@ -219,7 +315,18 @@ export function createEnemyManager(scene) {
       s.mat.needsUpdate = true;
     }
 
-    s.sprite.position.copy(s.pos);
+    s.root.position.copy(s.pos);
+
+    // Update small floating HP bar (ONLY visible once damaged!)
+    if (s.hp !== s.lastDrawnHp) {
+      s.lastDrawnHp = s.hp;
+      drawFloatingHpBar(s.hpBarCanvas, s.hp, s.maxHp);
+      s.hpBarTex.needsUpdate = true;
+    }
+    s.hpBarSprite.visible = s.hp > 0 && s.hp < s.maxHp;
+
+    // Sync crisp white target outline when this slime is RMB-targeted
+    s.outline.sync(targetedSlimeId === s.id);
 
     // Dynamic 360° torchlight shading + soft emerald bioluminescent floor so slimes stay readable in dark caves
     _lightProbe.set(s.pos.x, s.pos.y + 0.38, s.pos.z);
@@ -243,6 +350,24 @@ export function createEnemyManager(scene) {
         spawnerMat.needsUpdate = true;
       }
       spawnerLight.intensity = 3.8 + Math.sin(elapsed * 4.2) * 0.9;
+    }
+
+    // 1b. Slowly dissolve dead Green Slime mush corpses & delete once opacity reaches 0
+    for (let i = corpses.length - 1; i >= 0; i--) {
+      const c = corpses[i];
+      c.opacity -= dt / CORPSE_FADE_DURATION;
+      if (c.opacity <= 0) {
+        scene.remove(c.sprite);
+        c.mat.dispose();
+        corpses.splice(i, 1);
+        continue;
+      }
+      c.mat.opacity = c.opacity;
+      if (lightSources) {
+        _lightProbe.set(c.pos.x, c.pos.y + 0.25, c.pos.z);
+        applyDynamicSpriteLighting(c.mat, _lightProbe, lightSources);
+        c.mat.color.g = Math.min(1.2, c.mat.color.g + 0.12);
+      }
     }
 
     if (!cave) return;
@@ -549,8 +674,99 @@ export function createEnemyManager(scene) {
   }
 
   /**
+   * Fireball-only explosion damage + knockback on all nearby slimes (run on Authority).
+   * Returns list of killed slimes `{ id, x, y, z }` so Host broadcasts corpse spawns to all clients!
+   */
+  function applyFireballExplosion(bx, by, bz, blastRadius = 4.6) {
+    const deaths = [];
+    for (const [id, s] of Array.from(slimes.entries())) {
+      const dx = s.pos.x - bx;
+      const dy = (s.pos.y + s.height * 0.5) - by;
+      const dz = s.pos.z - bz;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist >= blastRadius) continue;
+
+      const falloff = Math.max(0, 1 - dist / blastRadius);
+      // Fireball damage (6 to 12 HP -> reveals floating HP bar on first hit, kills on follow-up!)
+      const dmg = Math.max(5, Math.round(5 + falloff * 7));
+      s.hp = Math.max(0, s.hp - dmg);
+
+      if (s.hp <= 0) {
+        const deathPos = { id, x: s.pos.x, y: s.pos.y, z: s.pos.z };
+        spawnSlimeCorpse(deathPos.x, deathPos.y, deathPos.z);
+        disposeSlime(s);
+        slimes.delete(id);
+        if (targetedSlimeId === id) targetedSlimeId = null;
+        deaths.push(deathPos);
+      } else {
+        // Real 3D explosion knockback launching the slime outward & upward!
+        const invD = dist > 0.05 ? 1 / dist : 0;
+        const nx = dist > 0.05 ? dx * invD : (Math.random() - 0.5);
+        const nz = dist > 0.05 ? dz * invD : (Math.random() - 0.5);
+        const hLen = Math.hypot(nx, nz) || 1;
+        const horizKick = (4.2 + 5.8 * falloff);
+        const vertKick = (3.8 + 4.0 * falloff);
+        s.vel.x += (nx / hLen) * horizKick;
+        s.vel.z += (nz / hLen) * horizKick;
+        s.vel.y = Math.max(s.vel.y + vertKick * 0.6, vertKick);
+        s.grounded = false;
+        s.state = SLIME_STATE_JUMP;
+        s.stateTimer = 0;
+        s.path = null;
+      }
+    }
+    return deaths;
+  }
+
+  /**
+   * Raycast living slimes for Right-Click entity targeting!
+   */
+  function raycastSlime(origin, dir, maxRange = 28) {
+    let bestId = null;
+    let bestT = maxRange;
+    for (const s of slimes.values()) {
+      const cx = s.pos.x;
+      const cy = s.pos.y + s.height * 0.55;
+      const cz = s.pos.z;
+      const ox = cx - origin.x;
+      const oy = cy - origin.y;
+      const oz = cz - origin.z;
+      const t = ox * dir.x + oy * dir.y + oz * dir.z;
+      if (t < 0.2 || t > bestT) continue;
+      const px = origin.x + dir.x * t;
+      const py = origin.y + dir.y * t;
+      const pz = origin.z + dir.z * t;
+      const d = Math.hypot(px - cx, py - cy, pz - cz);
+      if (d <= s.radius + 0.34 && t < bestT) {
+        bestT = t;
+        bestId = s.id;
+      }
+    }
+    return bestId !== null ? { id: bestId, dist: bestT } : null;
+  }
+
+  function getSlimeInfo(id) {
+    const s = slimes.get(id);
+    if (!s || s.hp <= 0) return null;
+    return {
+      id: s.id,
+      name: 'Green Slime',
+      hp: s.hp,
+      maxHp: s.maxHp,
+      x: s.pos.x,
+      y: s.pos.y,
+      z: s.pos.z,
+      dead: false,
+    };
+  }
+
+  function setTargetedSlime(id) {
+    targetedSlimeId = id;
+  }
+
+  /**
    * Authoritative Host/Server snapshot broadcast on dedicated enemy channel:
-   * 10 compact ints per slime: [id, x100, y100, z100, vx10, vy10, vz10, state, animParam100, yaw100]
+   * 11 compact ints per slime: [id, x100, y100, z100, vx10, vy10, vz10, state, animParam100, yaw100, hp]
    */
   function getSyncSnapshot() {
     const packed = [];
@@ -565,7 +781,8 @@ export function createEnemyManager(scene) {
         Math.round(s.vel.z * 10),
         s.state,
         Math.round(s.animParam * 100),
-        Math.round(s.yaw * 100)
+        Math.round(s.yaw * 100),
+        Math.round(s.hp)
       );
     }
     return { seq: ++syncSeq, e: packed };
@@ -582,7 +799,7 @@ export function createEnemyManager(scene) {
     const seen = new Set();
     let maxId = nextSlimeId - 1;
 
-    for (let k = 0; k + 9 < packed.length; k += 10) {
+    for (let k = 0; k + 10 < packed.length; k += 11) {
       const id = packed[k];
       const x = packed[k + 1] / 100;
       const y = packed[k + 2] / 100;
@@ -593,6 +810,7 @@ export function createEnemyManager(scene) {
       const state = packed[k + 7];
       const animParam = packed[k + 8] / 100;
       const yaw = packed[k + 9] / 100;
+      const hp = Math.max(0, Math.min(SLIME_MAX_HP, packed[k + 10]));
 
       seen.add(id);
       if (id > maxId) maxId = id;
@@ -600,9 +818,10 @@ export function createEnemyManager(scene) {
       let s = slimes.get(id);
       const isNew = !s;
       if (!s) {
-        s = createSlimeEntity(id, x, y, z);
+        s = createSlimeEntity(id, x, y, z, hp);
         s.yaw = yaw;
       }
+      s.hp = hp;
       s.targetPos.set(x, y, z);
       s.vel.set(vx, vy, vz);
       s.targetYaw = yaw;
@@ -622,9 +841,9 @@ export function createEnemyManager(scene) {
 
     for (const [id, s] of slimes.entries()) {
       if (!seen.has(id)) {
-        scene.remove(s.sprite);
-        s.mat.dispose();
+        disposeSlime(s);
         slimes.delete(id);
+        if (targetedSlimeId === id) targetedSlimeId = null;
       }
     }
   }
@@ -649,6 +868,11 @@ export function createEnemyManager(scene) {
     clear,
     update,
     resolvePlayerVsEnemies,
+    applyFireballExplosion,
+    spawnSlimeCorpse,
+    raycastSlime,
+    getSlimeInfo,
+    setTargetedSlime,
     getSyncSnapshot,
     applySyncSnapshot,
     getSpawnerLightInfo,

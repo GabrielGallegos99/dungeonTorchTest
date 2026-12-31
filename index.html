@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Torchlight — Barebones Co-op Cave Prototype</title>
-  <link rel="stylesheet" href="./styles.css?v=8" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
   <script type="importmap">
     {
       "imports": {
@@ -56,12 +56,48 @@
     </div>
   </div>
 
-  <!-- Compact Health Bar tucked right above hotbar -->
-  <div id="health-wrap" class="hidden">
-    <div id="health-track">
-      <div id="health-fill"></div>
+  <!-- WoW-Style Compact Self Unit Frame (Bottom-Left Quadrant: Portrait + Condensed HP & Resource Bars) -->
+  <div id="self-unit-frame" class="unit-frame unit-frame-self hidden">
+    <div class="unit-portrait-box">
+      <canvas id="self-portrait-canvas" class="unit-portrait-canvas" width="96" height="120"></canvas>
     </div>
-    <span id="health-value">100</span>
+    <div id="self-unit-name" class="unit-name">Dwarf</div>
+    <div class="unit-bars">
+      <div class="unit-bar-row">
+        <div id="health-track" class="unit-bar-track">
+          <div id="health-fill" class="unit-bar-fill"></div>
+          <span id="health-value" class="unit-bar-text">100 / 100</span>
+        </div>
+      </div>
+      <div id="self-res-row" class="unit-bar-row">
+        <div class="unit-bar-track unit-res-track">
+          <div id="resource-fill" class="unit-bar-fill unit-res-fill"></div>
+          <span id="resource-value" class="unit-bar-text">100 / 100</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mirrored WoW-Style Target Unit Frame (Center of Bottom-Right Quadrant) -->
+  <div id="target-unit-frame" class="unit-frame unit-frame-target hidden">
+    <div class="unit-portrait-box">
+      <canvas id="target-portrait-canvas" class="unit-portrait-canvas" width="96" height="120"></canvas>
+    </div>
+    <div id="target-unit-name" class="unit-name">Target</div>
+    <div class="unit-bars">
+      <div class="unit-bar-row">
+        <div class="unit-bar-track">
+          <div id="target-hp-fill" class="unit-bar-fill"></div>
+          <span id="target-hp-value" class="unit-bar-text">15 / 15</span>
+        </div>
+      </div>
+      <div id="target-res-row" class="unit-bar-row hidden">
+        <div class="unit-bar-track unit-res-track">
+          <div id="target-res-fill" class="unit-bar-fill unit-res-fill"></div>
+          <span id="target-res-value" class="unit-bar-text">100 / 100</span>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Dynamic Class Loadout Hotbar (populated from active CharacterSheet) -->
@@ -99,7 +135,8 @@
         <kbd>Space</kbd> Jump / Vault &nbsp;•&nbsp;
         <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / <kbd>Q</kbd> / <kbd>Scroll</kbd> Hotbar<br />
         <kbd>LMB</kbd> Use / Place / Mine &nbsp;•&nbsp;
-        <kbd>E</kbd> / <kbd>RMB</kbd> Interact / Pick Up &nbsp;•&nbsp;
+        <kbd>RMB</kbd> Target Entity &nbsp;•&nbsp;
+        <kbd>E</kbd> Interact / Pick Up &nbsp;•&nbsp;
         <kbd>F</kbd> Character &nbsp;•&nbsp;
         <kbd>[</kbd><kbd>]</kbd> Pixelate &nbsp;•&nbsp;
         <kbd>Esc</kbd> Close Menu / Pause
@@ -358,6 +395,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=9"></script>
+  <script type="module" src="./src/main.js?v=10"></script>
 </body>
 </html>

@@ -941,49 +941,49 @@ function buildHealingTouchOverlayFrames() {
       drawGauntletHand(ctx, -1, spread, open);
       drawGauntletHand(ctx, 1, spread, open);
 
-      // Radiant golden healing orb & holy cross rays between hands
+      // Radiant emerald GREEN healing orb & cross rays between hands
       const gx = 100;
       const gy = f >= 4 ? 84 : 91;
       if (f === 0) {
-        // Subtle idle golden mote
-        pxRect(ctx, gx - 1, gy - 1, 2, 2, '#ffe88a');
+        // Subtle idle emerald healing mote
+        pxRect(ctx, gx - 1, gy - 1, 2, 2, '#6bff95');
       } else if (f >= 1 && f <= 3) {
         const r = f * 3.2;
         for (let y = Math.floor(gy - r - 2); y <= Math.ceil(gy + r + 2); y++) {
           for (let x = Math.floor(gx - r - 2); x <= Math.ceil(gx + r + 2); x++) {
             const d = Math.hypot(x - gx, y - gy);
             if (d <= r + 1.5) {
-              ctx.fillStyle = d <= r * 0.45 ? '#fffdf0' : d <= r * 0.85 ? '#ffe678' : '#e8a82e';
+              ctx.fillStyle = d <= r * 0.45 ? '#eaffef' : d <= r * 0.85 ? '#6bff95' : '#22c55e';
               ctx.fillRect(x, y, 1, 1);
             }
           }
         }
-        // 4-point golden cross flare
+        // 4-point green healing cross flare
         const ray = Math.round(r * 1.9);
-        pxRect(ctx, gx - ray, gy - 1, ray * 2, 2, '#fff2ad');
-        pxRect(ctx, gx - 1, gy - ray, 2, ray * 2, '#fff2ad');
+        pxRect(ctx, gx - ray, gy - 1, ray * 2, 2, '#a3ffb9');
+        pxRect(ctx, gx - 1, gy - ray, 2, ray * 2, '#a3ffb9');
       } else if (f === 4) {
-        // Brilliant outward healing pulse!
+        // Brilliant outward emerald green healing pulse!
         for (let y = gy - 16; y <= gy + 16; y++) {
           for (let x = gx - 16; x <= gx + 16; x++) {
             const d = Math.hypot(x - gx, y - gy);
             if (d <= 12) {
-              ctx.fillStyle = d <= 4 ? '#ffffff' : d <= 8 ? '#ffef96' : '#f0b83a';
+              ctx.fillStyle = d <= 4 ? '#f2fff5' : d <= 8 ? '#7dff9e' : '#22c55e';
               ctx.fillRect(x, y, 1, 1);
             }
           }
         }
-        pxRect(ctx, gx - 24, gy - 1, 48, 2, '#fff7cc');
-        pxRect(ctx, gx - 1, gy - 22, 2, 44, '#fff7cc');
-        pxRect(ctx, gx - 14, gy - 12, 3, 3, '#fff5b8');
-        pxRect(ctx, gx + 12, gy - 10, 3, 3, '#fff5b8');
-        pxRect(ctx, gx - 11, gy + 11, 2, 2, '#ffe06b');
-        pxRect(ctx, gx + 10, gy + 12, 2, 2, '#ffe06b');
+        pxRect(ctx, gx - 24, gy - 1, 48, 2, '#c4ffd2');
+        pxRect(ctx, gx - 1, gy - 22, 2, 44, '#c4ffd2');
+        pxRect(ctx, gx - 14, gy - 12, 3, 3, '#7dff9e');
+        pxRect(ctx, gx + 12, gy - 10, 3, 3, '#7dff9e');
+        pxRect(ctx, gx - 11, gy + 11, 2, 2, '#34d369');
+        pxRect(ctx, gx + 10, gy + 12, 2, 2, '#34d369');
       } else {
-        // Lingering soft healing sparkles
+        // Lingering soft green healing sparkles
         const pts = [[88, 78], [112, 76], [96, 68], [106, 86], [92, 92], [102, 74]];
         for (const [sx, sy] of pts) {
-          pxRect(ctx, sx, sy, 2, 2, '#ffef9e');
+          pxRect(ctx, sx, sy, 2, 2, '#7dff9e');
         }
       }
     });
@@ -1124,12 +1124,116 @@ let _grappleHookTexture = null;
 let _healSparkTexture = null;
 let _explosionFrames = null;
 let _slimeFrames = null;
+let _slimeCorpseTexture = null;
 let _spawnerFrames = null;
 let _chipTextures = new Map();
 let _playerTextures = new Map();
 let _itemIconCanvases = new Map();
 let _itemIconDataUrls = new Map();
 let _itemSpriteTextures = new Map();
+const _outlineRingCache = new WeakMap();
+
+/**
+ * Generates and caches a crisp 1px pure-white outline-ring CanvasTexture for ANY 2D pixel sprite!
+ * Used identically for RMB-targeted living entities (players, slimes) AND in-range interactables
+ * (torches, chests, furnaces). Zero per-frame cost once cached per animation frame!
+ */
+export function getOutlineRingTexture(baseTexture) {
+  if (!baseTexture || !baseTexture.image) return null;
+  const cached = _outlineRingCache.get(baseTexture);
+  if (cached) return cached;
+
+  const src = baseTexture.image;
+  const w = src.width || 0;
+  const h = src.height || 0;
+  if (w === 0 || h === 0) return null;
+
+  const srcCtx = src.getContext('2d', { willReadFrequently: true });
+  const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+  const ow = w + 2;
+  const oh = h + 2;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = ow;
+  outCanvas.height = oh;
+  const outCtx = outCanvas.getContext('2d');
+  const outImg = outCtx.createImageData(ow, oh);
+  const od = outImg.data;
+
+  const isOpaque = (sx, sy) => {
+    if (sx < 0 || sy < 0 || sx >= w || sy >= h) return false;
+    return srcData[(sy * w + sx) * 4 + 3] >= 48;
+  };
+
+  for (let oy = 0; oy < oh; oy++) {
+    const sy = oy - 1;
+    for (let ox = 0; ox < ow; ox++) {
+      const sx = ox - 1;
+      if (isOpaque(sx, sy)) continue;
+      // 8-neighbor check gives a clean, unmistakable retro white border around the sprite
+      if (
+        isOpaque(sx - 1, sy) || isOpaque(sx + 1, sy) ||
+        isOpaque(sx, sy - 1) || isOpaque(sx, sy + 1) ||
+        isOpaque(sx - 1, sy - 1) || isOpaque(sx + 1, sy - 1) ||
+        isOpaque(sx - 1, sy + 1) || isOpaque(sx + 1, sy + 1)
+      ) {
+        const idx = (oy * ow + ox) * 4;
+        od[idx] = 255;
+        od[idx + 1] = 255;
+        od[idx + 2] = 255;
+        od[idx + 3] = 255;
+      }
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  const tex = canvasToSpriteTexture(outCanvas);
+  tex.userData = { scaleX: ow / w, scaleY: oh / h };
+  _outlineRingCache.set(baseTexture, tex);
+  return tex;
+}
+
+/**
+ * Attaches a crisp unlit pure-white outline overlay sprite to any 2D THREE.Sprite.
+ * Call sync(visible) each frame to automatically track animation frames, scale, center, & rotation.
+ */
+export function attachSpriteOutline(parentGroup, targetSprite) {
+  const mat = new THREE.SpriteMaterial({
+    map: getOutlineRingTexture(targetSprite.material.map),
+    color: 0xffffff,
+    transparent: true,
+    alphaTest: 0.1,
+    fog: false,
+    depthWrite: false,
+  });
+  const outlineSprite = new THREE.Sprite(mat);
+  outlineSprite.visible = false;
+  outlineSprite.renderOrder = 3;
+  parentGroup.add(outlineSprite);
+
+  function sync(active) {
+    outlineSprite.visible = Boolean(active) && targetSprite.visible;
+    if (!outlineSprite.visible) return;
+    const ringTex = getOutlineRingTexture(targetSprite.material.map);
+    if (ringTex && mat.map !== ringTex) {
+      mat.map = ringTex;
+      mat.needsUpdate = true;
+    }
+    const sx = ringTex?.userData?.scaleX || 1.06;
+    const sy = ringTex?.userData?.scaleY || 1.06;
+    outlineSprite.position.copy(targetSprite.position);
+    outlineSprite.center.copy(targetSprite.center);
+    outlineSprite.scale.set(targetSprite.scale.x * sx, targetSprite.scale.y * sy, 1);
+    mat.rotation = targetSprite.material.rotation || 0;
+  }
+
+  function dispose() {
+    parentGroup.remove(outlineSprite);
+    mat.dispose();
+  }
+
+  return { sprite: outlineSprite, sync, dispose };
+}
 
 /**
  * Shared 24x24 pixel-art Item Sprites used IDENTICALLY both inside Inventory/Chest UI
@@ -1352,15 +1456,15 @@ export function getGrappleHookTexture() {
 }
 
 /**
- * 2D Pixel-art golden holy cross/sparkle sprite (12x12) for Healing Touch particles.
+ * 2D Pixel-art emerald GREEN healing cross/sparkle sprite (12x12) for Paladin Healing Touch particles.
  */
 export function getHealSparkTexture() {
   if (_healSparkTexture) return _healSparkTexture;
   const c = makePixelCanvas(12, 12, (ctx) => {
-    pxRect(ctx, 5, 1, 2, 10, '#f5c749');
-    pxRect(ctx, 1, 5, 10, 2, '#f5c749');
-    pxRect(ctx, 4, 4, 4, 4, '#fff29e');
-    pxRect(ctx, 5, 5, 2, 2, '#ffffff');
+    pxRect(ctx, 5, 1, 2, 10, '#22c55e');
+    pxRect(ctx, 1, 5, 10, 2, '#22c55e');
+    pxRect(ctx, 4, 4, 4, 4, '#6bff95');
+    pxRect(ctx, 5, 5, 2, 2, '#e6ffec');
   });
   _healSparkTexture = canvasToSpriteTexture(c);
   return _healSparkTexture;
@@ -2484,6 +2588,121 @@ export function getGreenSlimeTextures() {
   }
 
   return _slimeFrames;
+}
+
+/**
+ * 2D Pixel-art Green Slime Mush Corpse sprite (32x32):
+ * A splattered emerald-green jelly puddle with glossy sheen & scattered ooze droplets
+ * that slowly fades out when a slime dies.
+ */
+export function getSlimeCorpseTexture() {
+  if (_slimeCorpseTexture) return _slimeCorpseTexture;
+  const c = makePixelCanvas(32, 32, (ctx) => {
+    // Splattered flat green ooze puddle near bottom of sprite
+    for (let y = 16; y < 31; y++) {
+      for (let x = 2; x < 30; x++) {
+        const dx = (x - 16) / 13.0;
+        const dy = (y - 25.5) / 4.2;
+        const wobble = Math.sin(x * 0.75) * 0.14 + Math.cos(y * 1.3 + x * 0.4) * 0.10;
+        const d = Math.hypot(dx, dy) + wobble;
+        if (d > 1.02) continue;
+        if (d > 0.86) {
+          ctx.fillStyle = '#0f2e15';
+        } else if (dy > 0.28) {
+          ctx.fillStyle = '#186b27';
+        } else if (dx < -0.1 && dy < -0.1 && d < 0.70) {
+          ctx.fillStyle = '#82f57c';
+        } else if (dy < 0.0) {
+          ctx.fillStyle = '#40c750';
+        } else {
+          ctx.fillStyle = '#259939';
+        }
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    // Small melted lumps & splatter droplets around the mush puddle
+    pxRect(ctx, 11, 21, 5, 3, '#2db042');
+    pxRect(ctx, 12, 21, 2, 2, '#9bff8f');
+    pxRect(ctx, 18, 22, 4, 2, '#3bc74c');
+    pxRect(ctx, 2, 26, 2, 2, '#259939');
+    pxRect(ctx, 28, 25, 2, 2, '#2db042');
+    pxRect(ctx, 7, 19, 2, 2, '#4ad457');
+    pxRect(ctx, 24, 20, 2, 2, '#259939');
+    // Tiny faded dizzy/melted eye specks suspended in the slime mush
+    pxRect(ctx, 10, 25, 2, 1, '#091a0d');
+    pxRect(ctx, 20, 26, 2, 1, '#091a0d');
+  });
+  _slimeCorpseTexture = canvasToSpriteTexture(c);
+  return _slimeCorpseTexture;
+}
+
+/**
+ * Renders a moody dark-fantasy pixel portrait of a Green Slime (96x120)
+ * for the mirrored WoW-style Target Unit Frame!
+ */
+export function renderSlimePortrait(canvasEl) {
+  if (!canvasEl) return;
+  const W = 96;
+  const H = 120;
+  canvasEl.width = W;
+  canvasEl.height = H;
+  const ctx = canvasEl.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  // Dark mossy dungeon aura background
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const d = Math.hypot((x - 48) / 42, (y - 62) / 50);
+      const dither = ((x & 1) ^ (y & 1)) * 0.08;
+      if (d + dither < 0.58) ctx.fillStyle = '#14361c';
+      else if (d + dither < 0.96) ctx.fillStyle = '#0c1f11';
+      else ctx.fillStyle = '#060a08';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+
+  // Large emerald jelly dome bust
+  const cx = 48;
+  const cy = 78;
+  const rx = 31;
+  const ry = 30;
+  for (let y = 30; y < 112; y++) {
+    for (let x = 10; x < 86; x++) {
+      const dx = (x - cx) / rx;
+      const dyRaw = y - cy;
+      const effRy = dyRaw > 0 ? ry * 0.65 : ry;
+      const dy = dyRaw / effRy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.06) continue;
+      if (dist > 0.93) ctx.fillStyle = '#0a210f';
+      else if (dyRaw > effRy * 0.25) ctx.fillStyle = '#1b7a2c';
+      else if (dx < -0.10 && dy < -0.18 && dist < 0.72) ctx.fillStyle = '#8cff84';
+      else if (dy < -0.05) ctx.fillStyle = '#4ad457';
+      else ctx.fillStyle = '#2db042';
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+
+  // Glossy specular shine & dark slime eyes
+  pxRect(ctx, 30, 56, 7, 6, '#dcffd1');
+  pxRect(ctx, 33, 70, 7, 10, '#08140b');
+  pxRect(ctx, 56, 70, 7, 10, '#08140b');
+  pxRect(ctx, 34, 71, 3, 3, '#e8ffe4');
+  pxRect(ctx, 57, 71, 3, 3, '#e8ffe4');
+  // Floating slime bubbles
+  pxRect(ctx, 20, 40, 5, 5, '#4ad457');
+  pxRect(ctx, 21, 41, 2, 2, '#d4ffba');
+  pxRect(ctx, 72, 46, 4, 4, '#2db042');
+
+  // Matching ornate dark-fantasy frame
+  pxRect(ctx, 0, 0, W, 3, '#121117');
+  pxRect(ctx, 0, H - 3, W, 3, '#121117');
+  pxRect(ctx, 0, 0, 3, H, '#121117');
+  pxRect(ctx, W - 3, 0, 3, H, '#121117');
+  pxRect(ctx, 2, 2, W - 4, 2, '#5c5866');
+  pxRect(ctx, 2, H - 4, W - 4, 2, '#3a3742');
+  pxRect(ctx, 2, 2, 2, H - 4, '#5c5866');
+  pxRect(ctx, W - 4, 2, 2, H - 4, '#3a3742');
 }
 
 /**

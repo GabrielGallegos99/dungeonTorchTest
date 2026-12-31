@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { WALKABLE_NORMAL_Y } from './dungeon.js?v=8';
-import { ITEM_META } from './classes.js?v=8';
+import { ITEM_META } from './classes.js?v=10';
 
 const GROUND_ACCEL = 18.0;
 const GROUND_FRICTION = 5.0;
@@ -36,8 +36,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   let jumpQueued = false;
   let primaryHeld = false;
 
-  // Health & death state (reads live maxHealth from CharacterSheet!)
+  // Health, Secondary Resource (Mana / Stamina) & death state (reads live values from CharacterSheet!)
   let health = Math.round(characterSheet.stats.maxHealth);
+  let resource = characterSheet.stats.maxResource || 100;
+  let lastReportedRes = Math.round(resource);
   let dead = false;
 
   // Dynamic 3-slot authoritative hotbar (synced from Inventory Mirror!)
@@ -75,8 +77,8 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   fireballLight.visible = false;
   camera.add(fireballLight);
 
-  const healBaseIntensity = 2.5;
-  const healLight = new THREE.PointLight(0xffe073, healBaseIntensity, 6.5, 1.8);
+  const healBaseIntensity = 2.6;
+  const healLight = new THREE.PointLight(0x4ade80, healBaseIntensity, 6.8, 1.7);
   healLight.position.set(0.0, -0.08, -0.26);
   healLight.visible = false;
   camera.add(healLight);
@@ -100,6 +102,27 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
 
   function getMaxHealth() {
     return Math.max(1, Math.round(characterSheet.stats.maxHealth));
+  }
+
+  function getMaxResource() {
+    return Math.max(1, Math.round(characterSheet.stats.maxResource || 100));
+  }
+
+  function notifyResource(force = false) {
+    const maxRes = getMaxResource();
+    const rounded = Math.round(resource);
+    if (force || rounded !== lastReportedRes) {
+      lastReportedRes = rounded;
+      callbacks.onResourceChange?.(resource, maxRes, characterSheet.getClassDef().resource);
+    }
+  }
+
+  function consumeResource(cost) {
+    if (cost <= 0) return true;
+    if (resource < cost) return false;
+    resource = Math.max(0, resource - cost);
+    notifyResource(true);
+    return true;
   }
 
   function getActiveItem() {
@@ -299,9 +322,11 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
   function applyClassChange() {
     const maxHp = getMaxHealth();
     health = maxHp;
+    resource = getMaxResource();
     smoothEyeY = position.y + characterSheet.getBody().eyeHeight;
     resetInventory();
     callbacks.onHealthChange?.(health, maxHp, 0, '');
+    notifyResource(true);
   }
 
   function applyImpulse(ix, iy, iz) {
@@ -343,6 +368,8 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     }
 
     if (active === 'heal') {
+      const manaCost = characterSheet.stats.healManaCost || 15;
+      if (!consumeResource(manaCost)) return;
       actionCooldown = characterSheet.stats.healCooldown;
       healAnim = 1.0;
       callbacks.onHealCast?.(camera.position.clone(), aimDir.clone());
@@ -381,6 +408,8 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       actionCooldown = 0.28;
       callbacks.onThrowTorch?.(selectedSlotIndex, spawnOrigin, throwVel);
     } else if (active === 'fireball') {
+      const manaCost = characterSheet.stats.fireballManaCost || 20;
+      if (!consumeResource(manaCost)) return;
       const castVel = aimDir
         .clone()
         .multiplyScalar(13.6)
@@ -436,7 +465,9 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       primaryHeld = true;
       tryPrimaryAction();
     } else if (e.button === 2) {
-      callbacks.onPickupRequest?.();
+      e.preventDefault();
+      camera.getWorldDirection(aimDir);
+      callbacks.onRightClickTarget?.(camera.position.clone(), aimDir.clone());
     }
   }
 
@@ -484,7 +515,9 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     dead = false;
     const maxHp = getMaxHealth();
     health = maxHp;
+    resource = getMaxResource();
     callbacks.onHealthChange?.(health, maxHp, 0, '');
+    notifyResource(true);
 
     position.set(vec3.x, vec3.y, vec3.z);
     velocity.set(0, 0, 0);
@@ -537,6 +570,14 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     if (castAnim > 0) castAnim = Math.max(0, castAnim - dt * 3.5);
     if (healAnim > 0) healAnim = Math.max(0, healAnim - dt * 3.2);
     if (jumpLockTimer > 0) jumpLockTimer = Math.max(0, jumpLockTimer - dt);
+
+    // Passive secondary resource regeneration (Mana: 1/s for Paladin & Wizard, Stamina: 10/s for Dwarf & Hunter)
+    const maxRes = getMaxResource();
+    if (resource < maxRes) {
+      const regenRate = stats.resourceRegen || 1;
+      resource = Math.min(maxRes, resource + regenRate * dt);
+      notifyResource(false);
+    }
 
     if (primaryHeld && locked && getActiveItem() === 'pickaxe' && actionCooldown <= 0) {
       tryPrimaryAction();
@@ -838,7 +879,7 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     if (healLight.visible) {
       const wp = new THREE.Vector3();
       healLight.getWorldPosition(wp);
-      return { x: wp.x, y: wp.y, z: wp.z, intensity: healLight.intensity, distance: 6.5, decay: 1.8, r: 1.0, g: 0.88, b: 0.45 };
+      return { x: wp.x, y: wp.y, z: wp.z, intensity: healLight.intensity, distance: 6.8, decay: 1.7, r: 0.30, g: 1.0, b: 0.48 };
     }
     if (furnaceCarryLight.visible) {
       const wp = new THREE.Vector3();
@@ -860,6 +901,10 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
       spd: Math.round(Math.hypot(velocity.x, velocity.z) * 10) / 10,
       it: itemCode,
       cls: characterSheet.getClassDef().netCode,
+      hp: health,
+      mhp: getMaxHealth(),
+      res: Math.round(resource),
+      mres: getMaxResource(),
       dead: dead ? 1 : 0,
     };
     // Continuously sync active grapple hook world pos (flying OR latched!) so all players see rope & claw!
@@ -895,6 +940,9 @@ export function createLocalPlayer(camera, domElement, characterSheet, callbacks 
     releaseGrapple,
     getHealth: () => health,
     getMaxHealth,
+    getResource: () => resource,
+    getMaxResource,
+    consumeResource,
     isDead: () => dead,
     hasTorch,
     setHotbarSlots,
